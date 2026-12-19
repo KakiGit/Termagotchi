@@ -1,6 +1,8 @@
-//! Embedded pixel-art assets loaded by [`AssetId`] and [`PetAsset`].
+//! Embedded pixel-art assets loaded by [`AssetId`], [`PetAsset`], and trinket
+//! designs.
 
 use crate::game::SpriteSet;
+use crate::game::wardrobe::TrinketDesign;
 
 /// Stable id for each non-pet embedded pixel-art asset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -168,5 +170,95 @@ impl PetAsset {
 
     pub fn rows(self, set: SpriteSet) -> Vec<&'static str> {
         self.text(set).trim_matches('\n').lines().collect()
+    }
+}
+
+/// View-specific art for one wearable trinket design.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct TrinketAsset {
+    pub front: &'static str,
+    pub side: &'static str,
+    /// Optional trailing layer painted behind the body in side view.
+    pub side_back: Option<&'static str>,
+}
+
+impl TrinketAsset {
+    pub fn front_rows(self) -> Vec<&'static str> {
+        asset_rows(self.front)
+    }
+
+    pub fn side_rows(self) -> Vec<&'static str> {
+        asset_rows(self.side)
+    }
+
+    pub fn side_back_rows(self) -> Option<Vec<&'static str>> {
+        self.side_back.map(asset_rows)
+    }
+}
+
+fn asset_rows(text: &'static str) -> Vec<&'static str> {
+    text.trim_matches('\n').lines().collect()
+}
+
+macro_rules! trinket_back {
+    () => {
+        None
+    };
+    ($file:literal) => {
+        Some(include_str!(concat!(
+            "../assets/sprites/trinkets/",
+            $file,
+            ".txt"
+        )))
+    };
+}
+
+macro_rules! trinket_asset {
+    ($token:literal $(, $back:literal)?) => {
+        TrinketAsset {
+            front: include_str!(concat!(
+                "../assets/sprites/trinkets/",
+                $token,
+                "_front.txt"
+            )),
+            side: include_str!(concat!(
+                "../assets/sprites/trinkets/",
+                $token,
+                "_side.txt"
+            )),
+            side_back: trinket_back!($($back)?),
+        }
+    };
+}
+
+/// Art files for a trinket design. Finishes recolour this shared art.
+pub(crate) fn trinket_asset(design: TrinketDesign) -> TrinketAsset {
+    match design {
+        TrinketDesign::StarCap => trinket_asset!("star_cap"),
+        TrinketDesign::BerryBib => trinket_asset!("berry_bib"),
+        TrinketDesign::WinnersRosette => trinket_asset!("winners_rosette"),
+        TrinketDesign::BubbleCrown => trinket_asset!("bubble_crown"),
+        TrinketDesign::MeadowApron => trinket_asset!("meadow_apron"),
+        TrinketDesign::StudyGlasses => trinket_asset!("study_glasses"),
+        TrinketDesign::HeartBeret => trinket_asset!("heart_beret"),
+        TrinketDesign::PartyVest => trinket_asset!("party_vest"),
+        TrinketDesign::SudsScarf => trinket_asset!("suds_scarf", "suds_scarf_side_back"),
+        TrinketDesign::AppleBeret => trinket_asset!("apple_beret"),
+        TrinketDesign::RainPoncho => trinket_asset!("rain_poncho"),
+        TrinketDesign::MemoryLocket => trinket_asset!("memory_locket"),
+        TrinketDesign::CozyNightcap => {
+            trinket_asset!("cozy_nightcap", "cozy_nightcap_side_back")
+        }
+        TrinketDesign::GardenerOveralls => trinket_asset!("gardener_overalls"),
+        TrinketDesign::LuckyBell => trinket_asset!("lucky_bell"),
+        TrinketDesign::ExplorerHat => trinket_asset!("explorer_hat"),
+        TrinketDesign::StarryCape => trinket_asset!("starry_cape", "starry_cape_side_back"),
+        TrinketDesign::PearlCollar => trinket_asset!("pearl_collar"),
+        TrinketDesign::GoldenHalo => trinket_asset!("golden_halo"),
+        TrinketDesign::CloudPajamas => trinket_asset!("cloud_pajamas"),
+        TrinketDesign::BowTie => trinket_asset!("bow_tie"),
+        TrinketDesign::CupcakeHat => trinket_asset!("cupcake_hat"),
+        TrinketDesign::RoyalRuff => trinket_asset!("royal_ruff"),
+        TrinketDesign::CometMonocle => trinket_asset!("comet_monocle"),
     }
 }

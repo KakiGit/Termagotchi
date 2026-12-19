@@ -1,5 +1,6 @@
 mod art;
 mod debug;
+mod fit;
 mod frame;
 mod journal;
 mod pixel;

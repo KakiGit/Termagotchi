@@ -98,7 +98,7 @@ Press `J` anywhere on the meadow. The Journal opens inside whichever shell you c
 
 Some badges celebrate care (Good Appetite, Bubble Buddy, Gentle Hands), play (Star Collector, Combo Crescendo, High Scorer, Lucky Star), growth (First Hatch, Perfect Childhood, Three of a Kind, Look Collector, Family Tree), and legacy (Golden Years, Keeper of Days).
 
-Trinkets include the Star Cap, Berry Bib, Winner’s Rosette, Bubble Crown, Meadow Apron, Study Glasses, Heart Beret, Party Vest, Suds Scarf, Apple Beret, Rain Poncho, Memory Locket, Cozy Nightcap, Gardener Overalls, Lucky Bell, Explorer Hat, Starry Cape, Pearl Collar, Golden Halo, Cloud Pajamas, Bow Tie, Cupcake Hat, Royal Ruff, and Comet Monocle. Hats sit above the sprite, outfits cover the torso, and accessories perch at the face or neck across all five families, every growth stage, and both walking views.
+Trinkets include the Star Cap, Berry Bib, Winner’s Rosette, Bubble Crown, Meadow Apron, Study Glasses, Heart Beret, Party Vest, Suds Scarf, Apple Beret, Rain Poncho, Memory Locket, Cozy Nightcap, Gardener Overalls, Lucky Bell, Explorer Hat, Starry Cape, Pearl Collar, Golden Halo, Cloud Pajamas, Bow Tie, Cupcake Hat, Royal Ruff, and Comet Monocle. Hats sit above the sprite, outfits cover the torso, and accessories perch at the face or neck across all five families, every growth stage, and both walking views. Item art lives in `assets/sprites/trinkets/` with separate front and right-facing side maps (plus optional behind-the-body side tails); fitting follows each companion's actual head, eyes, neck, and torso shape, and walking left mirrors the side art.
 
 ---
 
@@ -252,12 +252,14 @@ src/store.rs             save codec, checksums, atomic writes, recovery, migrati
 src/custom.rs            community .tmesh discovery, validation, and sprite baking
 src/ui/                  symbol bars, pixel scenes, sprites, pixel helpers
 src/ui/journal.rs        Pocket Journal tabs, Trinket Closet, and detail pages
-src/ui/trinkets.rs       wearable trinket overlay art and placement hints
+src/ui/trinkets.rs       trinket fit profiles, anchors, and finish palettes
+src/ui/fit.rs            2D body rig extraction and view-aware item fitting
 src/ui/result.rs         Catch the Stars result card
 src/recorder.rs          opt-in deterministic captures for the README GIF + portraits
 assets/                  README GIF, companion portraits, sprites, and Blender exports
 assets/companions/       Five companion portraits showing every life stage
 assets/models/           Blender source scene + deterministic .tmesh export
+assets/sprites/trinkets/ Front/side pixel-art maps for every trinket design
 tools/blender/           Blender model builder used through Blender Lab MCP
 tools/record-gif/        Termagotchi GIF + portrait builders; rendering via termrec
 .github/FUNDING.yml      GitHub Sponsors button configuration

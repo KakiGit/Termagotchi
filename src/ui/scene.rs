@@ -9,9 +9,9 @@ use crate::game::wardrobe::{TrinketId, TrinketSlot};
 use crate::game::{Game, ItemKind, MINI_COLUMNS, MINI_ROWS, MiniGame, SpriteSet, Stage};
 use termforge::EngineGraphics;
 
+use super::fit::{FittedLayer, PetRig, fit_trinket, fit_trinket_back};
 use super::pixel::{PixelCanvas, Rgb, hash2};
 use super::sprites::{PetSprite, SpriteView, sprite_for, sprite_for_view};
-use super::trinkets;
 use super::{Canvas, blit_cells};
 
 pub(crate) type WornTrinkets = [Option<TrinketId>; TrinketSlot::ALL.len()];
@@ -1009,6 +1009,23 @@ fn draw_pet(
         }
     };
 
+    let rig = (alive && game.stage != Stage::Egg).then(|| PetRig::from_sprite(sprite, view));
+    if let Some(rig) = &rig {
+        for slot in [
+            TrinketSlot::Outfit,
+            TrinketSlot::Accessory,
+            TrinketSlot::Head,
+        ] {
+            let Some(id) = trinkets_worn[slot.index()] else {
+                continue;
+            };
+            let Some(fitted) = fit_trinket_back(rig, id, view) else {
+                continue;
+            };
+            draw_trinket(pixels, sprite, &fitted, ox, oy, s, hx, flip, &row_shift);
+        }
+    }
+
     for (art_y, row) in sprite.rows.iter().enumerate() {
         let shift = row_shift(art_y as i32);
         for (art_x, ch) in row.chars().enumerate() {
@@ -1103,7 +1120,7 @@ fn draw_pet(
         );
     }
 
-    if alive && game.stage != Stage::Egg {
+    if let Some(rig) = &rig {
         for slot in [
             TrinketSlot::Outfit,
             TrinketSlot::Accessory,
@@ -1112,9 +1129,8 @@ fn draw_pet(
             let Some(id) = trinkets_worn[slot.index()] else {
                 continue;
             };
-            draw_trinket(
-                pixels, sprite, id, slot, view, ox, oy, s, hx, flip, &row_shift,
-            );
+            let fitted = fit_trinket(rig, id, view);
+            draw_trinket(pixels, sprite, &fitted, ox, oy, s, hx, flip, &row_shift);
         }
     }
 
@@ -1125,9 +1141,7 @@ fn draw_pet(
 fn draw_trinket(
     pixels: &mut PixelCanvas,
     sprite: &PetSprite,
-    id: TrinketId,
-    slot: TrinketSlot,
-    view: SpriteView,
+    fitted: &FittedLayer,
     ox: i32,
     oy: i32,
     scale: i32,
@@ -1135,38 +1149,20 @@ fn draw_trinket(
     flip: bool,
     row_shift: &impl Fn(i32) -> i32,
 ) {
-    let art = trinkets::art(id);
-    let side = view.is_side();
-    let center_x = sprite.width / 2 + i32::from(side);
-    let slot_y = match slot {
-        TrinketSlot::Head => 0,
-        TrinketSlot::Outfit => ((f64::from(sprite.height) * 0.43).round()) as i32,
-        TrinketSlot::Accessory => ((f64::from(sprite.height) * 0.34).round()) as i32,
-    };
-    let left = center_x - art.width() / 2 + art.dx + if side { art.side_dx } else { 0 };
-    let top = slot_y + art.dy;
     let sx = scale * hx;
-    for (row, line) in art.rows.iter().enumerate() {
-        let art_y = top + row as i32;
-        let shift = row_shift(art_y);
-        for (col, ch) in line.chars().enumerate() {
-            let Some(color) = trinkets::color(ch, id.finish()) else {
-                continue;
-            };
-            let art_x = left + col as i32;
-            let mapped = if flip {
-                sprite.width - 1 - art_x
-            } else {
-                art_x
-            };
-            paint_art_pixel(
-                pixels,
-                ox + (mapped + shift) * sx,
-                oy + art_y * scale,
-                scale,
-                color,
-            );
-        }
+    for cell in &fitted.cells {
+        let mapped = if flip {
+            sprite.width - 1 - cell.x
+        } else {
+            cell.x
+        };
+        paint_art_pixel(
+            pixels,
+            ox + (mapped + row_shift(cell.y)) * sx,
+            oy + cell.y * scale,
+            scale,
+            cell.color,
+        );
     }
 }
 

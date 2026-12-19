@@ -1581,9 +1581,9 @@ pub(super) fn draw_reward_thumbnail(canvas: &mut Canvas, center_x: i32, y: i32, 
     const TILE_ROWS: i32 = 3;
     let def = id.def();
     let (soft, ink) = slot_palette(def.slot);
-    let art = trinkets::art(id);
-    let art_w = art.width();
-    let pair_rows = (art.rows.len() as i32 + 1) / 2;
+    let rows = trinkets::front_rows(id);
+    let art_w = rows.first().map_or(0, |row| row.chars().count() as i32);
+    let pair_rows = (rows.len() as i32 + 1) / 2;
     let tile_w = (art_w + 4).max(17);
     let x = center_x - tile_w / 2;
     canvas.fill_rect(x, y, tile_w, TILE_ROWS, ' ', theme::INK, soft);
@@ -1592,7 +1592,7 @@ pub(super) fn draw_reward_thumbnail(canvas: &mut Canvas, center_x: i32, y: i32, 
     let art_x = center_x - art_w / 2;
     let art_y = y + (TILE_ROWS - pair_rows) / 2;
     let finish = id.finish();
-    for (pair_index, pair) in art.rows.chunks(2).enumerate() {
+    for (pair_index, pair) in rows.chunks(2).enumerate() {
         let top_row: Vec<char> = pair[0].chars().collect();
         let bottom_row: Vec<char> = pair
             .get(1)

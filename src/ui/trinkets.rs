@@ -1,286 +1,184 @@
-//! Wearable trinket overlay art and placement hints.
+//! Wearable trinket art and body-fit profiles.
 //!
-//! Overlays are authored in the pet's art-pixel coordinate space, so they
-//! inherit the same scale, flip, walk bob, and hopping motion as the sprite.
+//! Designs are authored in the pet's art-pixel coordinate space. Rigid items
+//! attach to a body landmark, while wraps cover the torso envelope described
+//! by [`super::fit::PetRig`]. Both inherit the sprite's scale, flip, bob, and
+//! hopping motion.
 
 use crate::game::wardrobe::{Finish, TrinketDesign, TrinketId};
 
 use super::pixel::Rgb;
 
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct TrinketArt {
-    pub rows: &'static [&'static str],
-    /// Horizontal offset from the sprite center.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Anchor {
+    HeadTop,
+    EyeLine,
+    RightEye,
+    Neck,
+    Chest,
+    ChestSide,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WidthRule {
+    Fixed(i32),
+    Head(i32),
+    EyeSpan(i32),
+    TorsoTop(i32),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RigidFit {
+    pub anchor: Anchor,
+    pub width: WidthRule,
+    pub side_width: Option<WidthRule>,
     pub dx: i32,
-    /// Vertical offset from the slot's natural anchor.
     pub dy: i32,
-    /// Extra horizontal offset for side-view sprites.
     pub side_dx: i32,
 }
 
-impl TrinketArt {
-    pub fn width(&self) -> i32 {
-        self.rows
-            .iter()
-            .map(|row| row.chars().count() as i32)
-            .max()
-            .unwrap_or(0)
-    }
-
-    #[cfg(test)]
-    pub fn height(&self) -> i32 {
-        self.rows.len() as i32
-    }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WrapZone {
+    /// Fitted garment following the torso core.
+    Core,
+    /// Sleeved or draped garment following shoulders and arms.
+    Full,
 }
 
-macro_rules! art {
-    ($rows:expr, $dx:expr, $dy:expr, $side_dx:expr) => {
-        TrinketArt {
-            rows: &$rows,
-            dx: $dx,
-            dy: $dy,
-            side_dx: $side_dx,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WrapHeight {
+    /// Cover the whole torso zone (after optional top/bottom offsets).
+    Span,
+    /// Cover only the first few torso rows.
+    Top(i32),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct WrapFit {
+    pub zone: WrapZone,
+    pub height: WrapHeight,
+    pub top: i32,
+    pub bottom: i32,
+    pub flare: i32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Fit {
+    Rigid(RigidFit),
+    Wrap(WrapFit),
+}
+
+const fn rigid(anchor: Anchor, width: WidthRule, dx: i32, dy: i32) -> Fit {
+    Fit::Rigid(RigidFit {
+        anchor,
+        width,
+        side_width: None,
+        dx,
+        dy,
+        side_dx: 0,
+    })
+}
+
+const fn rigid_side(anchor: Anchor, width: WidthRule, dx: i32, dy: i32, side_dx: i32) -> Fit {
+    Fit::Rigid(RigidFit {
+        anchor,
+        width,
+        side_width: None,
+        dx,
+        dy,
+        side_dx,
+    })
+}
+
+const fn wrap(zone: WrapZone, height: WrapHeight) -> Fit {
+    Fit::Wrap(WrapFit {
+        zone,
+        height,
+        top: 0,
+        bottom: 0,
+        flare: 0,
+    })
+}
+
+/// Where a design attaches and how it follows the character's body.
+pub(crate) fn profile(design: TrinketDesign) -> Fit {
+    match design {
+        TrinketDesign::StarCap => rigid(Anchor::HeadTop, WidthRule::Head(0), 0, 0),
+        TrinketDesign::BubbleCrown => rigid(Anchor::HeadTop, WidthRule::Head(0), 0, 0),
+        TrinketDesign::HeartBeret => rigid(Anchor::HeadTop, WidthRule::Head(1), 0, 0),
+        TrinketDesign::AppleBeret => rigid(Anchor::HeadTop, WidthRule::Head(1), 0, 0),
+        TrinketDesign::CozyNightcap => rigid(Anchor::HeadTop, WidthRule::Head(2), 0, 0),
+        TrinketDesign::ExplorerHat => rigid(Anchor::HeadTop, WidthRule::Head(3), 0, 0),
+        TrinketDesign::GoldenHalo => rigid(Anchor::HeadTop, WidthRule::Head(3), 0, -2),
+        TrinketDesign::CupcakeHat => rigid(Anchor::HeadTop, WidthRule::Head(0), 0, 0),
+        TrinketDesign::WinnersRosette => rigid(Anchor::ChestSide, WidthRule::Fixed(7), 0, 0),
+        TrinketDesign::StudyGlasses => {
+            rigid_side(Anchor::EyeLine, WidthRule::EyeSpan(4), 0, -1, -1)
         }
-    };
+        TrinketDesign::SudsScarf => rigid(Anchor::Neck, WidthRule::TorsoTop(0), 0, 0),
+        TrinketDesign::MemoryLocket => rigid_side(Anchor::Chest, WidthRule::TorsoTop(-2), 0, 2, 2),
+        TrinketDesign::LuckyBell => rigid_side(Anchor::Chest, WidthRule::TorsoTop(-2), 0, 1, 2),
+        TrinketDesign::PearlCollar => rigid(Anchor::Neck, WidthRule::TorsoTop(0), 0, 0),
+        TrinketDesign::BowTie => rigid_side(Anchor::Neck, WidthRule::TorsoTop(0), 0, -1, 1),
+        TrinketDesign::CometMonocle => Fit::Rigid(RigidFit {
+            anchor: Anchor::RightEye,
+            width: WidthRule::Fixed(9),
+            side_width: Some(WidthRule::Fixed(7)),
+            dx: -1,
+            dy: -1,
+            side_dx: -2,
+        }),
+        TrinketDesign::BerryBib => wrap(WrapZone::Core, WrapHeight::Top(5)),
+        TrinketDesign::MeadowApron => wrap(WrapZone::Core, WrapHeight::Span),
+        TrinketDesign::PartyVest => wrap(WrapZone::Core, WrapHeight::Span),
+        TrinketDesign::RainPoncho => wrap(WrapZone::Full, WrapHeight::Span),
+        TrinketDesign::GardenerOveralls => wrap(WrapZone::Core, WrapHeight::Span),
+        TrinketDesign::StarryCape => Fit::Wrap(WrapFit {
+            zone: WrapZone::Full,
+            height: WrapHeight::Span,
+            top: 0,
+            bottom: 1,
+            flare: 1,
+        }),
+        TrinketDesign::CloudPajamas => wrap(WrapZone::Full, WrapHeight::Span),
+        TrinketDesign::RoyalRuff => wrap(WrapZone::Core, WrapHeight::Top(5)),
+    }
 }
 
-pub(crate) fn art(id: TrinketId) -> TrinketArt {
-    match id.design() {
-        TrinketDesign::StarCap => art!(
-            [
-                "....o....",
-                "...oyo...",
-                "..oYyYo..",
-                ".obbbbbo.",
-                "oBbbbbBbo"
-            ],
-            0,
-            0,
-            0
-        ),
-        TrinketDesign::BerryBib => art!(
-            [
-                "o.........o",
-                "oowwwwwwwoo",
-                ".owwrwrwwo.",
-                "..owwwwwwo.",
-                "..ooooooo..",
-            ],
-            0,
-            1,
-            0
-        ),
-        TrinketDesign::WinnersRosette => art!(
-            ["..oRo..", ".oRrRo.", "oRrrrRo", ".oRrRo.", "..oyo.."],
-            4,
-            3,
-            1
-        ),
-        TrinketDesign::BubbleCrown => art!(
-            [".o..o..o.", ".oyo.oyo.", ".oYyoyYo.", "oYYYYYYYo"],
-            0,
-            -1,
-            0
-        ),
-        TrinketDesign::MeadowApron => art!(
-            [
-                "..o.....o..",
-                ".oGgggggGo.",
-                ".oGgggggGo.",
-                ".oGggpggGo.",
-                ".oGgggggGo.",
-                "..ooooooo..",
-            ],
-            0,
-            0,
-            0
-        ),
-        TrinketDesign::StudyGlasses => art!(
-            [".ooo.....ooo.", "o...o...o...o", ".ooo.....ooo."],
-            0,
-            -1,
-            0
-        ),
-        TrinketDesign::HeartBeret => art!(
-            [
-                "...o.....",
-                "..oRo....",
-                ".orrrrRo.",
-                "orrrrrrro",
-                ".ooooooo.",
-            ],
-            0,
-            -1,
-            0
-        ),
-        TrinketDesign::PartyVest => art!(
-            [
-                "oVo.....oVo",
-                "oVvo...ovVo",
-                "oVvvvvvvvVo",
-                "oVvYvvvYvVo",
-                "oVvvvvvvvVo",
-                ".ooooooooo.",
-            ],
-            0,
-            0,
-            0
-        ),
-        TrinketDesign::SudsScarf => art!(
-            [
-                "occccccccco",
-                "ocwcwcwccco",
-                ".occcccwwo.",
-                "..oocccwo..",
-                "...occco...",
-            ],
-            0,
-            1,
-            0
-        ),
-        TrinketDesign::AppleBeret => art!(
-            [
-                ".....g...",
-                "..o.gg...",
-                ".oRrrRo..",
-                "orrrrrrro",
-                ".ooooooo.",
-            ],
-            0,
-            -1,
-            0
-        ),
-        TrinketDesign::RainPoncho => art!(
-            [
-                "..oYYYYYo..",
-                ".oYyyYyyYo.",
-                "oYyyyYyyyYo",
-                "oYyyyyyyyYo",
-                ".ooooooooo.",
-            ],
-            0,
-            0,
-            0
-        ),
-        TrinketDesign::MemoryLocket => art!(
-            ["o.......o", ".o..o..o.", "..oYRYo..", "...oRo..."],
-            0,
-            2,
-            0
-        ),
-        TrinketDesign::CozyNightcap => art!(
-            [
-                ".....o.....",
-                "....oVo....",
-                "...ovvvo...",
-                "..ovvvvvo..",
-                ".ovvvvvvVo.",
-                "ovvvvvvvvVo",
-            ],
-            0,
-            -1,
-            0
-        ),
-        TrinketDesign::GardenerOveralls => art!(
-            [
-                ".oBbo.oBbo.",
-                ".oBbbbbbBo.",
-                ".oBbbbbbBo.",
-                ".oBbYbYbBo.",
-                "..oBbbbBo..",
-            ],
-            0,
-            0,
-            0
-        ),
-        TrinketDesign::LuckyBell => art!(
-            ["orrrrrrro", "...oyo...", "..oyYyo..", "...oYo..."],
-            0,
-            2,
-            0
-        ),
-        TrinketDesign::ExplorerHat => art!(
-            ["..ooooooo..", ".oYYYYYYYo.", "oYnnnnnnnYo", ".ooooooooo.",],
-            0,
-            -1,
-            0
-        ),
-        TrinketDesign::StarryCape => art!(
-            [
-                "oVo.....oVo",
-                "oVBvvvvvBVo",
-                "oVvBvvvBvVo",
-                "oVvvvYvvvVo",
-                "oVvvvvvvvVo",
-                ".ooooooooo.",
-            ],
-            0,
-            0,
-            0
-        ),
-        TrinketDesign::PearlCollar => art!([".o.o.o.o.o.", "oWoWoWoWoWo", ".o.o.o.o.o."], 0, 1, 0),
-        TrinketDesign::GoldenHalo => art!(["..oYYYYYo..", ".oY.....Yo.", "..oYYYYYo.."], 0, -1, 0),
-        TrinketDesign::CloudPajamas => art!(
-            [
-                ".owwo.owwo.",
-                ".owwwwwwwo.",
-                "owwbwwwbwwo",
-                "owwwwwwwwwo",
-                ".ooooooooo.",
-            ],
-            0,
-            0,
-            0
-        ),
-        TrinketDesign::BowTie => art!(
-            [
-                "oo.......oo",
-                "oRRo.o.oRRo",
-                "oRrrRRRrrRo",
-                "oRRo.o.oRRo",
-                "oo.......oo",
-            ],
-            0,
-            1,
-            0
-        ),
-        TrinketDesign::CupcakeHat => art!(
-            [
-                "....r....",
-                "...oyo...",
-                "..owwwo..",
-                ".owwpwwo.",
-                "onNnNnNno",
-            ],
-            0,
-            0,
-            0
-        ),
-        TrinketDesign::RoyalRuff => art!(
-            [
-                ".o.o.o.o.o.",
-                "opwppwppwpo",
-                "opwwppwwppo",
-                ".opppppppo.",
-                "..ooooooo..",
-            ],
-            0,
-            0,
-            0
-        ),
-        TrinketDesign::CometMonocle => art!(
-            [
-                "...ooooo.",
-                "..oWWWYo.",
-                "..oW...o.",
-                "..oY...o.",
-                "...ooooo.",
-            ],
-            2,
-            -1,
-            1
-        ),
+/// Optional trailing piece painted behind the body in side view.
+pub(crate) fn back_profile(design: TrinketDesign) -> Option<RigidFit> {
+    match design {
+        TrinketDesign::SudsScarf => Some(RigidFit {
+            anchor: Anchor::Neck,
+            width: WidthRule::Fixed(7),
+            side_width: None,
+            dx: -4,
+            dy: 1,
+            side_dx: 0,
+        }),
+        TrinketDesign::CozyNightcap => Some(RigidFit {
+            anchor: Anchor::HeadTop,
+            width: WidthRule::Fixed(9),
+            side_width: None,
+            dx: -4,
+            dy: 2,
+            side_dx: 0,
+        }),
+        TrinketDesign::StarryCape => Some(RigidFit {
+            anchor: Anchor::Neck,
+            width: WidthRule::TorsoTop(2),
+            side_width: None,
+            dx: -5,
+            dy: 0,
+            side_dx: 0,
+        }),
+        _ => None,
     }
+}
+
+/// Front-view art rows used by reward thumbnails and catalog tests.
+pub(crate) fn front_rows(id: TrinketId) -> Vec<&'static str> {
+    crate::assets::trinket_asset(id.design()).front_rows()
 }
 
 pub(crate) fn color(ch: char, finish: Finish) -> Option<Rgb> {
@@ -354,55 +252,83 @@ fn base_color(ch: char) -> Option<Rgb> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::game::wardrobe::{TrinketSlot, catalog};
+
+    fn check_frame(label: &str, rows: &[&str], min_visible: usize) {
+        assert!(!rows.is_empty(), "{label} has no art");
+        let width = rows[0].chars().count();
+        assert!(width >= 5, "{label} is too narrow");
+        assert!(width <= 15, "{label} is too wide");
+        assert!(rows.len() <= 10, "{label} is too tall");
+        for row in rows {
+            assert_eq!(
+                row.chars().count(),
+                width,
+                "{label} has a ragged row: {row}"
+            );
+        }
+        let visible = rows
+            .iter()
+            .flat_map(|row| row.chars())
+            .filter(|ch| *ch != '.')
+            .count();
+        assert!(visible >= min_visible, "{label} is nearly invisible");
+        for ch in rows.iter().flat_map(|row| row.chars()) {
+            if ch == '.' {
+                continue;
+            }
+            let colors: Vec<Option<Rgb>> = Finish::ALL
+                .into_iter()
+                .map(|finish| color(ch, finish))
+                .collect();
+            assert!(
+                colors.iter().all(Option::is_some),
+                "{label} uses unknown {ch}"
+            );
+        }
+    }
 
     #[test]
-    fn every_trinket_has_rectangular_art_with_visible_pixels() {
-        for def in catalog() {
-            let art = art(def.id);
-            assert!(!art.rows.is_empty(), "{} has no art", def.name);
-            let width = art.rows[0].chars().count();
-            assert!(width >= 5, "{} is too narrow", def.name);
-            assert!(width <= 15, "{} is too wide", def.name);
-            assert!(art.height() <= 8, "{} is too tall", def.name);
-            for row in art.rows {
-                assert_eq!(
-                    row.chars().count(),
-                    width,
-                    "{} has a ragged row: {row}",
-                    def.name
-                );
+    fn every_trinket_has_rectangular_art_in_assets_for_both_views() {
+        for design in TrinketDesign::ALL {
+            let name = TrinketId::classic(design).def().name;
+            let art = crate::assets::trinket_asset(design);
+            let front = art.front_rows();
+            let side = art.side_rows();
+            check_frame(&format!("{name} front"), &front, 8);
+            check_frame(&format!("{name} side"), &side, 6);
+            if let Some(back) = art.side_back_rows() {
+                check_frame(&format!("{name} side back"), &back, 8);
             }
-            let visible = art
-                .rows
-                .iter()
-                .flat_map(|row| row.chars())
-                .filter(|ch| *ch != '.')
-                .count();
-            assert!(visible >= 8, "{} is nearly invisible", def.name);
-            let outline = art
-                .rows
-                .iter()
-                .flat_map(|row| row.chars())
-                .filter(|ch| *ch == 'o')
-                .count();
-            if def.slot != TrinketSlot::Outfit || def.id.design() == TrinketDesign::StarryCape {
-                assert!(outline > 0, "{} should have readable edging", def.name);
-            }
-            for ch in art.rows.iter().flat_map(|row| row.chars()) {
-                if ch == '.' {
-                    continue;
-                }
-                let colors: Vec<Option<Rgb>> = Finish::ALL
-                    .into_iter()
-                    .map(|finish| color(ch, finish))
-                    .collect();
-                assert!(
-                    colors.iter().all(Option::is_some),
-                    "{} uses unknown {ch}",
-                    def.name
-                );
-            }
+        }
+    }
+
+    #[test]
+    fn profile_views_use_distinct_art_where_orientation_matters() {
+        for design in [
+            TrinketDesign::StarCap,
+            TrinketDesign::StudyGlasses,
+            TrinketDesign::CloudPajamas,
+            TrinketDesign::CozyNightcap,
+            TrinketDesign::StarryCape,
+            TrinketDesign::CometMonocle,
+        ] {
+            let art = crate::assets::trinket_asset(design);
+            assert_ne!(
+                art.front_rows(),
+                art.side_rows(),
+                "{design:?} must not reuse front art in side view"
+            );
+        }
+        for design in [
+            TrinketDesign::SudsScarf,
+            TrinketDesign::CozyNightcap,
+            TrinketDesign::StarryCape,
+        ] {
+            assert!(
+                crate::assets::trinket_asset(design).side_back.is_some(),
+                "{design:?} needs a trailing side layer"
+            );
+            assert!(back_profile(design).is_some(), "{design:?} back profile");
         }
     }
 
