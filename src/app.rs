@@ -1367,19 +1367,11 @@ impl App {
                     title: "Wish fulfilled".to_string(),
                     detail: format!("{} · +{} XP", kind.def().title, xp),
                 },
-                JournalEvent::TrinketUnlocked {
-                    id,
-                    source,
-                    auto_equipped,
-                } => {
+                JournalEvent::TrinketUnlocked { id, source } => {
                     let def = id.def();
                     Toast {
                         icon: def.emblem,
-                        title: if auto_equipped {
-                            "Trinket worn".to_string()
-                        } else {
-                            "New trinket".to_string()
-                        },
+                        title: "New trinket".to_string(),
                         detail: format!("{} · {}", def.name, source.label()),
                     }
                 }

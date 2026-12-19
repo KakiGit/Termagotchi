@@ -536,22 +536,10 @@ pub struct Hearth {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JournalEvent {
-    BadgeUnlocked {
-        badge: &'static str,
-        tier: u8,
-    },
-    WishCompleted {
-        kind: WishKind,
-        xp: u64,
-    },
-    TrinketUnlocked {
-        id: TrinketId,
-        source: RewardSource,
-        auto_equipped: bool,
-    },
-    LevelUp {
-        level: u32,
-    },
+    BadgeUnlocked { badge: &'static str, tier: u8 },
+    WishCompleted { kind: WishKind, xp: u64 },
+    TrinketUnlocked { id: TrinketId, source: RewardSource },
+    LevelUp { level: u32 },
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -895,16 +883,7 @@ impl Journal {
             let Some(item) = item_for(source) else {
                 continue;
             };
-            let slot = item.def().slot;
-            let auto_equipped = self.wardrobe.equipped_in(slot).is_none();
-            if auto_equipped {
-                self.wardrobe.set_equipped(slot, Some(item));
-            }
-            events.push(JournalEvent::TrinketUnlocked {
-                id: item,
-                source,
-                auto_equipped,
-            });
+            events.push(JournalEvent::TrinketUnlocked { id: item, source });
         }
     }
 
@@ -1369,15 +1348,11 @@ mod tests {
         assert_eq!(hearth.xp_span, 200);
     }
 
-    fn trinket_events(events: &[JournalEvent]) -> Vec<(TrinketId, RewardSource, bool)> {
+    fn trinket_events(events: &[JournalEvent]) -> Vec<(TrinketId, RewardSource)> {
         events
             .iter()
             .filter_map(|event| match event {
-                JournalEvent::TrinketUnlocked {
-                    id,
-                    source,
-                    auto_equipped,
-                } => Some((*id, *source, *auto_equipped)),
+                JournalEvent::TrinketUnlocked { id, source } => Some((*id, *source)),
                 _ => None,
             })
             .collect()
@@ -1394,13 +1369,14 @@ mod tests {
         };
         assert_eq!(
             trinket_events(&events),
-            vec![(TrinketId::StarCap, badge_source, true)]
+            vec![(TrinketId::StarCap, badge_source)]
         );
         assert_eq!(
             journal
                 .wardrobe
                 .equipped_in(crate::game::wardrobe::TrinketSlot::Head),
-            Some(TrinketId::StarCap)
+            None,
+            "new trinkets are stored, not auto-equipped"
         );
 
         journal.record_care(Action::Meal);
@@ -1415,16 +1391,13 @@ mod tests {
         )));
         let wish_source = RewardSource::WishStage { threshold: 1 };
         let wish_item = item_for(wish_source).expect("wish reward");
-        assert_eq!(
-            trinket_events(&events),
-            vec![(wish_item, wish_source, true)]
-        );
+        assert_eq!(trinket_events(&events), vec![(wish_item, wish_source)]);
         assert_eq!(journal.owned_count(), 2);
         assert_eq!(
             journal
                 .wardrobe
                 .equipped_in(crate::game::wardrobe::TrinketSlot::Outfit),
-            Some(wish_item)
+            None
         );
         assert!(
             journal.refresh().is_empty(),
@@ -1442,14 +1415,16 @@ mod tests {
             species: Species::Spark,
             palette: adult.palette(),
         };
-        assert!(unlocks.iter().any(|(id, source, _)| {
-            *source == look_source && Some(*id) == item_for(look_source)
-        }));
+        assert!(
+            unlocks.iter().any(|(id, source)| {
+                *source == look_source && Some(*id) == item_for(look_source)
+            })
+        );
         assert!(
             unlocks
                 .iter()
                 .take(3)
-                .all(|(_, source, _)| matches!(source, RewardSource::Badge { .. }))
+                .all(|(_, source)| matches!(source, RewardSource::Badge { .. }))
         );
 
         let mut album = Journal::new();
@@ -1461,7 +1436,7 @@ mod tests {
         let unlocks = trinket_events(&events);
         let album_source = RewardSource::Keepsake { slot: 1 };
         assert_eq!(unlocks.len(), 2);
-        assert!(unlocks.iter().any(|(id, source, _)| {
+        assert!(unlocks.iter().any(|(id, source)| {
             *source == album_source && Some(*id) == item_for(album_source)
         }));
         assert!(matches!(unlocks[0].1, RewardSource::Badge { .. }));
@@ -1475,10 +1450,10 @@ mod tests {
         let unlocks = trinket_events(&events);
         // Three meal badge tiers plus the 1-wish stage also completed.
         assert_eq!(unlocks.len(), 4);
-        let badge_unlocks: Vec<(TrinketId, RewardSource, bool)> = unlocks
+        let badge_unlocks: Vec<(TrinketId, RewardSource)> = unlocks
             .iter()
             .copied()
-            .filter(|(_, source, _)| matches!(source, RewardSource::Badge { .. }))
+            .filter(|(_, source)| matches!(source, RewardSource::Badge { .. }))
             .collect();
         assert_eq!(badge_unlocks.len(), 3);
         for (index, tier) in (0..3u8).enumerate() {
@@ -1491,19 +1466,13 @@ mod tests {
             assert_eq!(badge_unlocks[index].1, source);
         }
         let wish_source = RewardSource::WishStage { threshold: 1 };
-        assert!(unlocks.iter().any(|(id, source, _)| {
-            *source == wish_source && Some(*id) == item_for(wish_source)
-        }));
-        assert_eq!(journal.owned_count(), 4);
-        assert_eq!(
-            journal
-                .wardrobe
-                .equipped
-                .iter()
-                .filter(|id| id.is_some())
-                .count(),
-            3
+        assert!(
+            unlocks.iter().any(|(id, source)| {
+                *source == wish_source && Some(*id) == item_for(wish_source)
+            })
         );
+        assert_eq!(journal.owned_count(), 4);
+        assert_eq!(journal.wardrobe.equipped, [None, None, None]);
         assert!(journal.refresh().is_empty());
     }
 
@@ -1590,7 +1559,7 @@ mod tests {
         let stage = RewardSource::WishStage { threshold: 5 };
         assert_eq!(
             trinket_events(&events),
-            vec![(item_for(stage).unwrap(), stage, true)]
+            vec![(item_for(stage).unwrap(), stage)]
         );
         assert_eq!(journal.owned_count(), before + 1);
     }
@@ -1609,7 +1578,7 @@ mod tests {
         let events = journal.refresh();
         let album_slots: Vec<u8> = trinket_events(&events)
             .into_iter()
-            .filter_map(|(_, source, _)| match source {
+            .filter_map(|(_, source)| match source {
                 RewardSource::Keepsake { slot } => Some(slot),
                 _ => None,
             })

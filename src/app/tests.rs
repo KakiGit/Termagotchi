@@ -1187,7 +1187,7 @@ fn debug_console_newgen_opens_name_picking_for_the_next_generation() {
 }
 
 #[test]
-fn first_unlock_awards_its_fixed_trinket_auto_equips_and_saves() {
+fn first_unlock_awards_its_fixed_trinket_without_equipping_and_saves() {
     let (_dir, store) = temp_store();
     save_pet(&store, &child_game(), 100).expect("save");
     let mut app = App::new(store.clone(), 100, 1);
@@ -1195,14 +1195,11 @@ fn first_unlock_awards_its_fixed_trinket_auto_equips_and_saves() {
     press(&mut app, KeyCode::Char('1'), 100);
 
     assert!(app.journal.owns_trinket(TrinketId::StarCap));
-    assert_eq!(
-        app.journal.wardrobe.equipped_in(TrinketSlot::Head),
-        Some(TrinketId::StarCap)
-    );
+    assert_eq!(app.journal.wardrobe.equipped_in(TrinketSlot::Head), None);
     assert!(
         app.toasts
             .iter()
-            .any(|toast| { toast.title == "Trinket worn" && toast.detail.contains("Star Cap") })
+            .any(|toast| { toast.title == "New trinket" && toast.detail.contains("Star Cap") })
     );
     let saved = load(&store);
     assert_eq!(saved.journal.wardrobe, app.journal.wardrobe);
@@ -1231,6 +1228,8 @@ fn closet_equips_toggle_save_and_survive_a_new_generation() {
     .expect("treats reward");
     assert_eq!(outfit_item.def().slot, TrinketSlot::Outfit);
     assert_eq!(second_head.def().slot, TrinketSlot::Head);
+    assert!(journal.toggle_trinket(TrinketId::StarCap));
+    assert!(journal.toggle_trinket(outfit_item));
     store
         .save(&child_game(), &journal, 100)
         .expect("save with trinkets");

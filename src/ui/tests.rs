@@ -619,6 +619,7 @@ fn journal_closet_shows_collection_preview_and_equips() {
     let mut app = loaded_app(&store, &child_game(), 100);
     app.journal.record_care(crate::game::Action::Meal);
     app.journal.refresh();
+    assert!(app.journal.toggle_trinket(TrinketId::StarCap));
     app.toasts.clear();
 
     press(&mut app, KeyCode::Char('j'), 100);
