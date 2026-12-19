@@ -443,7 +443,7 @@ fn holding_a_direction_moves_the_mini_basket_until_release() {
     assert_eq!(app.mini().expect("mini").player, moved);
 }
 #[test]
-fn legacy_terminals_can_tap_the_mini_basket_once() {
+fn legacy_terminals_tap_and_repeat_without_coasting() {
     let (_dir, store) = temp_store();
     save_pet(&store, &child_game(), 100).expect("save");
     let mut app = App::new(store.clone(), 100, 1);
@@ -453,18 +453,44 @@ fn legacy_terminals_can_tap_the_mini_basket_once() {
     // A fresh press moves exactly one column on a terminal without key-up.
     app.handle_key(key(KeyCode::Left), 100);
     assert_eq!(app.mini().expect("mini").player, start - 1);
-    for _ in 0..10 {
-        app.tick(0.05, 100);
-    }
-    assert_eq!(app.mini().expect("mini").player, start - 1);
-    // When auto-repeat presses arrive, movement continues smoothly.
-    for _ in 0..2 {
-        app.handle_key(key(KeyCode::Left), 100);
-    }
     for _ in 0..8 {
         app.tick(0.05, 100);
     }
-    assert!(app.mini().expect("mini").player < start - 1);
+    assert_eq!(app.mini().expect("mini").player, start - 1);
+    // A second tap of the same key works after the step cooldown.
+    app.handle_key(key(KeyCode::Left), 100);
+    assert_eq!(app.mini().expect("mini").player, start - 2);
+    // Auto-repeat presses keep moving the basket while they arrive.
+    for _ in 0..12 {
+        app.tick(0.03, 100);
+        app.handle_key(key(KeyCode::Left), 100);
+    }
+    let moved = app.mini().expect("mini").player;
+    assert!(moved < start - 2, "holding should keep moving");
+    // Once repeat events stop, no grace timer keeps the basket moving.
+    for _ in 0..10 {
+        app.tick(0.05, 100);
+    }
+    assert_eq!(app.mini().expect("mini").player, moved);
+}
+
+#[test]
+fn legacy_repeat_bursts_do_not_queue_moves() {
+    let (_dir, store) = temp_store();
+    save_pet(&store, &child_game(), 100).expect("save");
+    let mut app = App::new(store.clone(), 100, 1);
+    app.set_reliable_release(false);
+    press(&mut app, KeyCode::Char('3'), 100);
+    let start = app.mini().expect("mini").player;
+    app.handle_key(key(KeyCode::Right), 100);
+    for _ in 0..5 {
+        app.handle_key(key(KeyCode::Right), 100);
+    }
+    assert_eq!(app.mini().expect("mini").player, start + 1);
+    for _ in 0..10 {
+        app.tick(0.03, 100);
+    }
+    assert_eq!(app.mini().expect("mini").player, start + 1);
 }
 fn mouse(kind: crossterm::event::MouseEventKind, column: u16, row: u16) -> MouseEvent {
     MouseEvent {

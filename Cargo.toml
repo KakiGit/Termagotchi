@@ -26,7 +26,7 @@ path = "src/bin/record_cast.rs"
 required-features = ["demo-recorder"]
 
 [dependencies]
-termforge = "0.1"
+termforge = "0.1.3"
 crossterm = { version = "0.29", default-features = false, features = ["events", "windows"] }
 
 [profile.release]

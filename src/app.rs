@@ -451,21 +451,10 @@ impl App {
     }
 
     fn tick_mini(&mut self, dt: f64, now: u64) {
-        let (dx, _) = self.holds.axes(dt, self.reliable_release, false);
-        if dx != 0.0 {
-            self.mini_step_timer -= dt;
-            if self.mini_step_timer <= 0.0 {
-                if let Some(mini) = self.mini.as_mut() {
-                    if dx < 0.0 {
-                        mini.move_left();
-                    } else {
-                        mini.move_right();
-                    }
-                }
-                self.mini_step_timer = MINI_HOLD_STEP;
-            }
+        if self.reliable_release {
+            self.advance_mini_hold(dt);
         } else {
-            self.mini_step_timer = 0.0;
+            self.mini_step_timer = (self.mini_step_timer - dt).max(0.0);
         }
         let Some(mini) = self.mini.as_mut() else {
             self.mode = Mode::Active;
@@ -474,6 +463,31 @@ impl App {
         let outcome = mini.tick(dt, &mut self.game.rng);
         if let Some(summary) = outcome {
             self.finish_mini(summary, now);
+        }
+    }
+
+    fn advance_mini_hold(&mut self, dt: f64) {
+        let (dx, _) = self.holds.axes(dt, true, false);
+        if dx == 0.0 {
+            self.mini_step_timer = 0.0;
+            return;
+        }
+        self.mini_step_timer -= dt;
+        if self.mini_step_timer > 0.0 {
+            return;
+        }
+        self.step_mini(if dx < 0.0 { -1 } else { 1 });
+        self.mini_step_timer = MINI_HOLD_STEP;
+    }
+
+    fn step_mini(&mut self, direction: i32) {
+        let Some(mini) = self.mini.as_mut() else {
+            return;
+        };
+        if direction < 0 {
+            mini.move_left();
+        } else {
+            mini.move_right();
         }
     }
 
@@ -945,21 +959,23 @@ impl App {
     }
 
     fn key_mini(&mut self, key: KeyEvent, fresh_press: bool, now: u64) {
-        match key.code {
-            KeyCode::Left | KeyCode::Char('a' | 'A') if fresh_press => {
-                if let Some(mini) = self.mini.as_mut() {
-                    mini.move_left();
-                }
+        if key.code == KeyCode::Esc {
+            self.abort_mini(now);
+            return;
+        }
+        let Some(direction) = mini_direction(key.code) else {
+            return;
+        };
+        if self.reliable_release {
+            if fresh_press {
+                self.step_mini(direction);
                 self.mini_step_timer = MINI_HOLD_STEP;
             }
-            KeyCode::Right | KeyCode::Char('d' | 'D') if fresh_press => {
-                if let Some(mini) = self.mini.as_mut() {
-                    mini.move_right();
-                }
-                self.mini_step_timer = MINI_HOLD_STEP;
-            }
-            KeyCode::Esc => self.abort_mini(now),
-            _ => {}
+        } else if self.mini_step_timer <= 0.0 {
+            // Legacy terminals report repeats as presses without key-up.
+            // Step on those events instead of coasting on a timed hold.
+            self.step_mini(direction);
+            self.mini_step_timer = MINI_HOLD_STEP;
         }
     }
 
@@ -1238,6 +1254,14 @@ impl App {
                 false
             }
         }
+    }
+}
+
+fn mini_direction(code: KeyCode) -> Option<i32> {
+    match code {
+        KeyCode::Left | KeyCode::Char('a' | 'A') => Some(-1),
+        KeyCode::Right | KeyCode::Char('d' | 'D') => Some(1),
+        _ => None,
     }
 }
 

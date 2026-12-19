@@ -217,9 +217,9 @@ dependencies = [
 
 [[package]]
 name = "termforge"
-version = "0.1.2"
+version = "0.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bc277d44f36d27c773be022aca69d2eb0fcc03f3336f3c9c8711882db54f1088"
+checksum = "2d4900c304f136f81654d8e4e847d893f09aefb8df1eb5961d7aa880a5a18efe"
 dependencies = [
  "crossterm",
  "miniz_oxide",
