@@ -7,6 +7,7 @@ use crossterm::event::{
 };
 
 use crate::clock::Delta;
+use crate::custom::{CustomModel, ModelLibrary};
 use crate::debug_console::{self, DebugAction, DebugConsole};
 use crate::game::journal::{BADGES, GUIDE_LOOKS, Journal, JournalEvent, WISH_SLOTS, find_badge};
 use crate::game::{
@@ -182,6 +183,8 @@ pub struct App {
     pub(crate) name_input: String,
     pub(crate) name_generation: u32,
     pub(crate) name_set: SpriteSet,
+    pub(crate) name_custom: Option<String>,
+    pub(crate) models: ModelLibrary,
     pub(crate) name_suggestions: Vec<String>,
     pub(crate) name_suggestion_index: usize,
     pub(crate) debug: DebugConsole,
@@ -225,6 +228,8 @@ impl App {
             name_input: String::new(),
             name_generation: 1,
             name_set: SpriteSet::Classic,
+            name_custom: None,
+            models: ModelLibrary::default(),
             name_suggestions: Vec::new(),
             name_suggestion_index: 0,
             debug: DebugConsole::default(),
@@ -665,8 +670,8 @@ impl App {
     fn key_name(&mut self, key: KeyEvent, now: u64) {
         match key.code {
             KeyCode::Tab => self.cycle_name_suggestion(),
-            KeyCode::Left | KeyCode::Char('[') => self.name_set = self.name_set.step(-1),
-            KeyCode::Right | KeyCode::Char(']') => self.name_set = self.name_set.step(1),
+            KeyCode::Left | KeyCode::Char('[') => self.step_name_model(-1),
+            KeyCode::Right | KeyCode::Char(']') => self.step_name_model(1),
             KeyCode::Char(ch) if name_char(ch) => {
                 if self.name_input.chars().count() < MAX_NAME_LEN {
                     self.name_input.push(ch);
@@ -687,6 +692,50 @@ impl App {
         }
         self.name_suggestion_index = (self.name_suggestion_index + 1) % self.name_suggestions.len();
         self.name_input = self.name_suggestions[self.name_suggestion_index].clone();
+    }
+
+    fn step_name_model(&mut self, delta: i32) {
+        const BUILTINS: usize = SpriteSet::ALL.len();
+        let total = BUILTINS + self.models.models().len();
+        if total == 0 {
+            return;
+        }
+        let index = if let Some(custom) = &self.name_custom {
+            self.models
+                .models()
+                .iter()
+                .position(|model| model.id() == custom)
+                .map_or(0, |position| BUILTINS + position)
+        } else {
+            SpriteSet::ALL
+                .iter()
+                .position(|set| *set == self.name_set)
+                .unwrap_or(0)
+        };
+        let next = (index as i32 + delta).rem_euclid(total as i32) as usize;
+        if next < BUILTINS {
+            self.name_set = SpriteSet::ALL[next];
+            self.name_custom = None;
+        } else {
+            let id = self.models.models()[next - BUILTINS].id().to_string();
+            self.name_custom = Some(id);
+        }
+    }
+
+    /// Label for the model currently highlighted on the new-generation page.
+    pub(crate) fn name_model_label(&self) -> String {
+        let custom = self
+            .name_custom
+            .as_deref()
+            .and_then(|id| self.models.find(id))
+            .map(|model| format!("{} (custom)", model.display_name()));
+        custom.unwrap_or_else(|| self.name_set.label().to_string())
+    }
+
+    pub(crate) fn name_custom_model(&self) -> Option<&CustomModel> {
+        self.name_custom
+            .as_deref()
+            .and_then(|id| self.models.find(id))
     }
 
     fn key_active(&mut self, key: KeyEvent, now: u64) {
@@ -984,6 +1033,8 @@ impl App {
         self.name_suggestions = names::suggestions(seed, 3);
         self.name_suggestion_index = 0;
         self.name_set = SpriteSet::Classic;
+        self.name_custom = None;
+        self.models = ModelLibrary::load(&self.store.models_dir());
         self.anim_time = 0.0;
         self.wander_time = 0.0;
         self.style_picker = None;
@@ -1013,6 +1064,7 @@ impl App {
 
         let mut game = Game::new(&name, generation, seed);
         game.set_sprite_set(self.name_set);
+        game.set_custom_model(self.name_custom.clone());
         self.game = game;
         self.has_game = true;
         self.mini = None;
@@ -1045,6 +1097,14 @@ impl App {
             journal,
             saved_at,
         } = saved;
+        let mut missing_model = None;
+        if let Some(id) = game.custom_model().map(str::to_owned) {
+            self.models = ModelLibrary::load(&self.store.models_dir());
+            if self.models.find(&id).is_none() {
+                game.set_custom_model(None);
+                missing_model = Some(id);
+            }
+        }
         let away = now.saturating_sub(saved_at);
         let events = if away > 0 {
             game.advance_offline(away as f64)
@@ -1079,6 +1139,12 @@ impl App {
             self.log(format!(
                 "Welcome back! You were away for {}.",
                 format_span(away)
+            ));
+        }
+        if let Some(id) = missing_model {
+            self.log(format!(
+                "Custom model {id} is unavailable; using {}.",
+                self.game.sprite_set().label()
             ));
         }
 

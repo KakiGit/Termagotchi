@@ -272,8 +272,10 @@ pub struct Game {
     pub(crate) hatch_seed: u64,
     /// Cosmetic palette index (0..6) derived from the hatch seed.
     pub(crate) palette: u8,
-    /// Chosen sprite family for this generation.
+    /// Chosen sprite family for this generation, also the fallback look.
     pub(crate) sprite_set: SpriteSet,
+    /// Installed community model file selected for this generation.
+    pub(crate) custom_model: Option<String>,
 }
 
 impl Game {
@@ -305,6 +307,7 @@ impl Game {
             hatch_seed,
             palette: palette_for(hatch_seed),
             sprite_set: SpriteSet::Classic,
+            custom_model: None,
         }
     }
 
@@ -319,6 +322,14 @@ impl Game {
 
     pub(crate) fn set_sprite_set(&mut self, sprite_set: SpriteSet) {
         self.sprite_set = sprite_set;
+    }
+
+    pub fn custom_model(&self) -> Option<&str> {
+        self.custom_model.as_deref()
+    }
+
+    pub(crate) fn set_custom_model(&mut self, custom_model: Option<String>) {
+        self.custom_model = custom_model;
     }
 
     pub fn mood(&self) -> &'static str {

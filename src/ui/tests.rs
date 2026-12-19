@@ -90,8 +90,32 @@ fn name_screen_shows_the_prompt_and_default_generation() {
     assert!(text.contains("TERMAGOTCHI"));
     assert!(text.contains("Name your pet (Enter for "));
     assert!(text.contains("Generation 1 - your first egg."));
-    assert!(text.contains("Sprite set:"));
+    assert!(text.contains("Model:"));
     assert!(text.contains("Ideas:"));
+}
+
+#[test]
+fn selecting_a_custom_model_shows_a_warning_in_both_layouts() {
+    let (dir, store) = temp_store();
+    fs::create_dir_all(dir.0.join("models")).expect("create models");
+    fs::write(
+        dir.0.join("models").join("Sample.tmesh"),
+        crate::custom::sample_model_text("ui"),
+    )
+    .expect("write model");
+    let mut app = App::new(store, 100, 1);
+    press(&mut app, KeyCode::Left, 100);
+
+    let full = screen_text(&render(&app, 80, 24));
+    assert!(full.contains("Model: ‹ Sample (custom) ›"), "{full}");
+    assert!(full.contains("Warning: custom model may cause visual or gameplay issues."));
+
+    let compact = screen_text(&render(&app, 50, 13));
+    assert!(compact.contains("Model: ‹ Sample"), "{compact}");
+    assert!(
+        compact.contains("Warning: custom model may cause issues."),
+        "{compact}"
+    );
 }
 
 #[test]
@@ -294,7 +318,7 @@ fn compact_screens_all_render_at_the_minimum_size() {
     let name = screen_text(&render(&name_app, 50, 13));
     assert!(name.contains("TERMAGOTCHI"));
     assert!(name.contains("Name your pet (Enter for "));
-    assert!(name.contains("Set:"));
+    assert!(name.contains("Model:"));
     assert!(!name.contains("Terminal too small"));
 
     let mut active = loaded_app(&store, &child_game(), 100);
@@ -1037,11 +1061,11 @@ fn name_screen_previews_the_selected_sprite_set() {
     app.name_set = crate::game::SpriteSet::Floaty;
     let floaty = render(&app, 80, 24);
     assert_ne!(classic.cells(), floaty.cells());
-    assert!(screen_text(&floaty).contains("Sprite set: ‹ Floaty ›"));
+    assert!(screen_text(&floaty).contains("Model: ‹ Floaty ›"));
     assert!(screen_text(&floaty).contains("Hovers without legs"));
     // Compact layout also fits the set selector and idea line.
     let compact = screen_text(&render(&app, 50, 13));
-    assert!(compact.contains("Set: ‹ Floaty ›"));
+    assert!(compact.contains("Model: ‹ Floaty ›"));
     assert!(compact.contains("Ideas:"));
 }
 

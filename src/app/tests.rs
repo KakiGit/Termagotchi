@@ -1012,6 +1012,59 @@ fn name_entry_cycles_generated_names_and_chooses_sprite_set() {
 }
 
 #[test]
+fn name_entry_discovers_custom_models_and_saves_the_selection() {
+    let (dir, store) = temp_store();
+    fs::create_dir_all(dir.0.join("models")).expect("create models");
+    fs::write(
+        dir.0.join("models").join("Sample.tmesh"),
+        crate::custom::sample_model_text("app"),
+    )
+    .expect("write model");
+
+    let mut app = App::new(store.clone(), 500, 3);
+    press(&mut app, KeyCode::Left, 500);
+    assert!(app.name_custom.as_deref() == Some("Sample.tmesh"));
+    assert!(app.name_model_label().contains("Sample (custom)"));
+    assert!(app.name_custom_model().is_some());
+
+    press(&mut app, KeyCode::Enter, 500);
+    assert_eq!(app.game().custom_model(), Some("Sample.tmesh"));
+    assert_eq!(app.game().sprite_set(), crate::game::SpriteSet::Classic);
+    let saved = load(&store);
+    assert_eq!(saved.game.custom_model(), Some("Sample.tmesh"));
+
+    let resumed = App::new(store, 500, 3);
+    assert_eq!(resumed.game().custom_model(), Some("Sample.tmesh"));
+    assert!(resumed.models.find("Sample.tmesh").is_some());
+}
+
+#[test]
+fn missing_custom_model_falls_back_to_the_saved_builtin_set() {
+    let (dir, store) = temp_store();
+    fs::create_dir_all(dir.0.join("models")).expect("create models");
+    let path = dir.0.join("models").join("Gone.tmesh");
+    fs::write(&path, crate::custom::sample_model_text("gone")).expect("write model");
+
+    let mut app = App::new(store.clone(), 500, 3);
+    press(&mut app, KeyCode::Left, 500);
+    app.name_set = crate::game::SpriteSet::Ember;
+    press(&mut app, KeyCode::Enter, 500);
+    assert_eq!(app.game().sprite_set(), crate::game::SpriteSet::Ember);
+    assert_eq!(app.game().custom_model(), Some("Gone.tmesh"));
+
+    fs::remove_file(path).expect("remove model");
+    let resumed = App::new(store, 500, 3);
+    assert_eq!(resumed.game().custom_model(), None);
+    assert_eq!(resumed.game().sprite_set(), crate::game::SpriteSet::Ember);
+    assert!(
+        resumed
+            .messages()
+            .back()
+            .is_some_and(|message| message.contains("Gone.tmesh is unavailable"))
+    );
+}
+
+#[test]
 fn debug_console_switches_model_stage_and_stats() {
     let (_dir, store) = temp_store();
     save_pet(&store, &child_game(), 100).expect("save");

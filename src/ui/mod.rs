@@ -43,6 +43,8 @@ const PAPER: C = rgb(0xFFF8EB);
 const INK: C = rgb(0x4A3B5C);
 const DARK_BG: C = rgb(0x201832);
 const DARK_RULE: C = rgb(0x473A6B);
+const CUSTOM_MODEL_WARNING: &str = "Warning: custom model may cause visual or gameplay issues.";
+const CUSTOM_MODEL_WARNING_COMPACT: &str = "Warning: custom model may cause issues.";
 
 const ACTIONS: [(&str, &str, &str, C); 8] = [
     ("1", "▲", "Meal", rgb(0xFFC9B5)),
@@ -490,6 +492,7 @@ fn draw_main_classic(canvas: &mut Canvas, app: &App, color: bool, graphics: &mut
         1,
         scene_rows,
         game,
+        &app.models,
         app.anim_time,
         app.wander_time,
         app.night,
@@ -571,6 +574,7 @@ fn name_preview_game(app: &App) -> Game {
     game.age = 1_800.0;
     game.palette = 0;
     game.set_sprite_set(app.name_set);
+    game.set_custom_model(app.name_custom.clone());
     game
 }
 
@@ -598,6 +602,7 @@ fn draw_name_entry_full(
         1,
         height - 2,
         &preview,
+        &app.models,
         app.anim_time,
         app.anim_time,
         0.0,
@@ -683,6 +688,7 @@ fn draw_name_entry_compact(
         6,
         scene_rows,
         &preview,
+        &app.models,
         app.anim_time,
         app.anim_time,
         0.0,
@@ -691,17 +697,22 @@ fn draw_name_entry_compact(
         color,
         reduced_motion(),
     );
-    let hint = if app.has_game {
-        "Tab ideas  ←/→ set  Enter begin  Esc back"
+    let alert = app.name_custom_model().is_some() || app.models.notice().is_some();
+    let hint = if app.name_custom_model().is_some() {
+        CUSTOM_MODEL_WARNING_COMPACT.to_string()
+    } else if let Some(notice) = app.models.notice() {
+        notice.to_string()
+    } else if app.has_game {
+        "Tab ideas  ←/→ model  Enter begin  Esc back".to_string()
     } else {
-        "Tab ideas  ←/→ set  Enter begin  Ctrl-C quit"
+        "Tab ideas  ←/→ model  Enter begin  Ctrl-C quit".to_string()
     };
     draw_footer_line(
         canvas,
         height - 1,
-        &clipped(hint, w as usize),
-        BAR_MUTED,
-        false,
+        &clipped(&hint, w as usize),
+        if alert { BAR_ALERT } else { BAR_MUTED },
+        alert,
     );
 }
 
@@ -773,9 +784,9 @@ fn draw_name_fields(canvas: &mut Canvas, app: &App, x: i32, width: i32, y: i32, 
         false,
     );
     let set_line = if compact {
-        format!("Set: ‹ {} ›  ←/→", app.name_set.label())
+        format!("Model: ‹ {} ›  ←/→", app.name_model_label())
     } else {
-        format!("Sprite set: ‹ {} ›   ←/→ change", app.name_set.label())
+        format!("Model: ‹ {} ›   ←/→ change", app.name_model_label())
     };
     canvas.center_on(
         x,
@@ -787,12 +798,19 @@ fn draw_name_fields(canvas: &mut Canvas, app: &App, x: i32, width: i32, y: i32, 
         true,
     );
     if !compact {
+        let (detail, color) = if app.name_custom_model().is_some() {
+            (CUSTOM_MODEL_WARNING.to_string(), theme::ROSE_INK)
+        } else if let Some(notice) = app.models.notice() {
+            (notice.to_string(), theme::ROSE_INK)
+        } else {
+            (app.name_set.blurb().to_string(), theme::INK_SOFT)
+        };
         canvas.center_on(
             x,
             width,
             y + 7,
-            app.name_set.blurb(),
-            theme::INK_SOFT,
+            &clipped(&detail, width.max(1) as usize),
+            color,
             theme::PAPER,
             false,
         );
@@ -800,7 +818,7 @@ fn draw_name_fields(canvas: &mut Canvas, app: &App, x: i32, width: i32, y: i32, 
             x,
             width,
             y + 8,
-            "Tab: name idea   ←/→: sprite set   Enter: begin   Ctrl-C: quit",
+            "Tab: name idea   ←/→: model   Enter: begin   Ctrl-C: quit",
             theme::INK_SOFT,
             theme::PAPER,
             false,
@@ -1290,6 +1308,7 @@ fn draw_dead_full(canvas: &mut Canvas, app: &App, color: bool, graphics: &mut En
         1,
         height - 2,
         game,
+        &app.models,
         app.anim_time,
         app.wander_time,
         1.0,
@@ -1441,6 +1460,7 @@ fn draw_dead_compact(canvas: &mut Canvas, app: &App, color: bool, graphics: &mut
         3,
         scene_rows,
         game,
+        &app.models,
         app.anim_time,
         app.wander_time,
         1.0,

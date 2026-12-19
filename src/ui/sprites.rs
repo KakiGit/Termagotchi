@@ -1,4 +1,7 @@
+use std::borrow::Cow;
+
 use crate::assets::PetAsset;
+use crate::custom::{CustomModel, ModelLibrary};
 use crate::game::{Game, Species, SpriteSet, Stage};
 
 use super::pixel::Rgb;
@@ -141,7 +144,7 @@ fn palettes_for(set: SpriteSet) -> &'static SetPalettes {
 
 #[derive(Debug, Clone)]
 pub(crate) struct PetSprite {
-    pub rows: Vec<&'static str>,
+    pub rows: Vec<Cow<'static, str>>,
     pub width: i32,
     pub height: i32,
     pub palette: Palette,
@@ -168,11 +171,21 @@ impl SpriteView {
     }
 }
 
-pub(crate) fn sprite_for(game: &Game) -> PetSprite {
-    sprite_for_view(game, SpriteView::Front)
+pub(crate) fn sprite_for(game: &Game, models: &ModelLibrary) -> PetSprite {
+    sprite_for_view(game, SpriteView::Front, models)
 }
 
-pub(crate) fn sprite_for_view(game: &Game, view: SpriteView) -> PetSprite {
+pub(crate) fn sprite_for_view(game: &Game, view: SpriteView, models: &ModelLibrary) -> PetSprite {
+    if let Some(id) = game.custom_model()
+        && let Some(model) = models.find(id)
+        && let Some(sprite) = custom_sprite(model, sprite_key(game, view))
+    {
+        return sprite;
+    }
+    builtin_sprite(game, view)
+}
+
+fn builtin_sprite(game: &Game, view: SpriteView) -> PetSprite {
     let side = view.is_side();
     let step_b = view == SpriteView::SideB;
     let art = match game.stage {
@@ -232,7 +245,11 @@ fn apply_character_look(palette: &mut Palette, look: u8) {
 }
 
 fn new_sprite(art: PetAsset, set: SpriteSet, palette: Palette) -> PetSprite {
-    let rows = art.rows(set);
+    let rows = art
+        .rows(set)
+        .into_iter()
+        .map(Cow::Borrowed)
+        .collect::<Vec<_>>();
     let width = rows.first().map_or(0, |row| row.chars().count() as i32);
     let height = rows.len() as i32;
     PetSprite {
@@ -241,6 +258,95 @@ fn new_sprite(art: PetAsset, set: SpriteSet, palette: Palette) -> PetSprite {
         height,
         palette,
     }
+}
+
+/// Sprite name for the selected lifecycle stage, species, and view.
+pub(crate) fn sprite_key(game: &Game, view: SpriteView) -> &'static str {
+    let base = match game.stage {
+        Stage::Egg => return "egg",
+        Stage::Baby => "baby",
+        Stage::Child => "child",
+        Stage::Teen => "teen",
+        Stage::Adult | Stage::Elder => match game.species {
+            Species::Spark => "adult_spark",
+            Species::Pebble => "adult_pebble",
+            _ => "adult_dewdrop",
+        },
+    };
+    match view {
+        SpriteView::Front => base,
+        SpriteView::SideA => match base {
+            "baby" => "baby_side_a",
+            "child" => "child_side_a",
+            "teen" => "teen_side_a",
+            "adult_spark" => "adult_spark_side_a",
+            "adult_pebble" => "adult_pebble_side_a",
+            _ => "adult_dewdrop_side_a",
+        },
+        SpriteView::SideB => match base {
+            "baby" => "baby_side_b",
+            "child" => "child_side_b",
+            "teen" => "teen_side_b",
+            "adult_spark" => "adult_spark_side_b",
+            "adult_pebble" => "adult_pebble_side_b",
+            _ => "adult_dewdrop_side_b",
+        },
+    }
+}
+
+fn custom_sprite(model: &CustomModel, key: &str) -> Option<PetSprite> {
+    let baked = model.sprite(key)?;
+    let rows = baked
+        .rows
+        .iter()
+        .cloned()
+        .map(Cow::Owned)
+        .collect::<Vec<_>>();
+    Some(PetSprite {
+        rows,
+        width: baked.width,
+        height: baked.height,
+        palette: custom_palette(model),
+    })
+}
+
+fn custom_palette(model: &CustomModel) -> Palette {
+    let mut palette = CLASSIC_PALETTES.baby;
+    let color = |symbol| model.color(symbol).map(|c| Rgb::new(c.r, c.g, c.b));
+    if let Some(value) = color('o') {
+        palette.outline = value;
+    }
+    if let Some(value) = color('b') {
+        palette.body = value;
+    }
+    if let Some(value) = color('l') {
+        palette.light = value;
+    }
+    if let Some(value) = color('d') {
+        palette.shade = value;
+    }
+    if let Some(value) = color('p') {
+        palette.belly = value;
+    }
+    if let Some(value) = color('c') {
+        palette.cheek = value;
+    }
+    if let Some(value) = color('e') {
+        palette.eye = value;
+    }
+    if let Some(value) = color('w') {
+        palette.eye_hi = value;
+    }
+    if let Some(value) = color('a') {
+        palette.accent = value;
+    }
+    if let Some(value) = color('h') {
+        palette.accent_hi = value;
+    }
+    if let Some(value) = color('m') {
+        palette.mouth = value;
+    }
+    palette
 }
 
 impl PetSprite {
@@ -283,6 +389,10 @@ impl PetSprite {
 mod tests {
     use super::*;
 
+    fn models() -> ModelLibrary {
+        ModelLibrary::default()
+    }
+
     fn all_sprites() -> Vec<(SpriteView, PetSprite)> {
         let mut sprites = Vec::new();
         for stage in [
@@ -302,9 +412,19 @@ mod tests {
                 let mut game = Game::new("Mochi", 1, 1);
                 game.stage = stage;
                 game.species = species;
-                sprites.push((SpriteView::Front, sprite_for_view(&game, SpriteView::Front)));
-                sprites.push((SpriteView::SideA, sprite_for_view(&game, SpriteView::SideA)));
-                sprites.push((SpriteView::SideB, sprite_for_view(&game, SpriteView::SideB)));
+                let library = models();
+                sprites.push((
+                    SpriteView::Front,
+                    sprite_for_view(&game, SpriteView::Front, &library),
+                ));
+                sprites.push((
+                    SpriteView::SideA,
+                    sprite_for_view(&game, SpriteView::SideA, &library),
+                ));
+                sprites.push((
+                    SpriteView::SideB,
+                    sprite_for_view(&game, SpriteView::SideB, &library),
+                ));
             }
         }
         sprites
@@ -340,9 +460,10 @@ mod tests {
             let mut game = Game::new("Mochi", 1, 1);
             game.stage = stage;
             game.species = Species::Dewdrop;
-            let front = sprite_for_view(&game, SpriteView::Front);
-            let side_a = sprite_for_view(&game, SpriteView::SideA);
-            let side_b = sprite_for_view(&game, SpriteView::SideB);
+            let library = models();
+            let front = sprite_for_view(&game, SpriteView::Front, &library);
+            let side_a = sprite_for_view(&game, SpriteView::SideA, &library);
+            let side_b = sprite_for_view(&game, SpriteView::SideB, &library);
             assert_ne!(front.rows, side_a.rows);
             assert_ne!(side_a.rows, side_b.rows, "walk frames must show a stride");
             assert_eq!((side_a.width, side_a.height), (side_b.width, side_b.height));
@@ -354,11 +475,12 @@ mod tests {
         let mut game = Game::new("Mochi", 1, 1);
         game.stage = Stage::Adult;
         game.species = Species::Dewdrop;
-        let dewdrop = sprite_for(&game).palette.body;
+        let library = models();
+        let dewdrop = sprite_for(&game, &library).palette.body;
         game.species = Species::Spark;
-        let spark = sprite_for(&game).palette.body;
+        let spark = sprite_for(&game, &library).palette.body;
         game.species = Species::Pebble;
-        let pebble = sprite_for(&game).palette.body;
+        let pebble = sprite_for(&game, &library).palette.body;
         assert_ne!(dewdrop, spark);
         assert_ne!(spark, pebble);
     }
@@ -386,7 +508,8 @@ fn every_sprite_set_generates_valid_distinct_sprites() {
                 game.species = species;
                 game.set_sprite_set(set);
                 for view in [SpriteView::Front, SpriteView::SideA, SpriteView::SideB] {
-                    let sprite = sprite_for_view(&game, view);
+                    let library = ModelLibrary::default();
+                    let sprite = sprite_for_view(&game, view, &library);
                     assert!(!sprite.rows.is_empty());
                     assert!(sprite.width <= 21 && sprite.height <= 20);
                     for row in &sprite.rows {
@@ -400,12 +523,13 @@ fn every_sprite_set_generates_valid_distinct_sprites() {
             }
         }
         // Every set has its own Child look.
-        let mut child_looks: Vec<Vec<&'static str>> = Vec::new();
+        let mut child_looks: Vec<Vec<Cow<'static, str>>> = Vec::new();
         for other in SpriteSet::ALL {
             let mut game = Game::new("Mochi", 1, 1);
             game.stage = Stage::Child;
             game.set_sprite_set(other);
-            child_looks.push(sprite_for_view(&game, SpriteView::Front).rows);
+            let library = ModelLibrary::default();
+            child_looks.push(sprite_for_view(&game, SpriteView::Front, &library).rows);
         }
         for (i, a) in child_looks.iter().enumerate() {
             for b in &child_looks[i + 1..] {

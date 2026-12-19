@@ -464,3 +464,24 @@ fn sprite_set_round_trips_and_old_saves_default_to_classic() {
         crate::game::SpriteSet::Classic
     );
 }
+
+#[test]
+fn custom_model_round_trips_with_its_builtin_fallback() {
+    let mut game = Game::new("Mochi", 1, 1);
+    game.set_sprite_set(crate::game::SpriteSet::Tide);
+    game.set_custom_model(Some("My Miku.tmesh".to_string()));
+    let text = encode(&game, &Journal::new(), 5);
+    let loaded = decode(&text).expect("parse");
+    assert_eq!(loaded.game.custom_model(), Some("My Miku.tmesh"));
+    assert_eq!(loaded.game.sprite_set(), crate::game::SpriteSet::Tide);
+
+    let legacy = Game::new("Mochi", 1, 1);
+    let legacy_text = encode(&legacy, &Journal::new(), 5);
+    assert_eq!(
+        decode(&legacy_text)
+            .expect("parse legacy")
+            .game
+            .custom_model(),
+        None
+    );
+}

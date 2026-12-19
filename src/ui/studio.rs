@@ -3,11 +3,12 @@
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
+use crate::custom::{ModelLibrary, RawTriangle};
 use crate::game::{Game, Species, SpriteSet, Stage};
 use termforge::{EngineGraphics, Mesh, Rgb as EngineRgb, Vec3, Vertex};
 
 use super::pixel::Rgb as PixelRgb;
-use super::sprites::{Palette, sprite_for};
+use super::sprites::{Palette, SpriteView, sprite_for, sprite_key};
 use super::{BAR_BG, BAR_BG_ALT, BAR_GOLD, BAR_INK, BAR_MUTED, Canvas, DARK_BG};
 
 const STUDIO_DAY_BG: EngineRgb = EngineRgb::hex(0x352A5C);
@@ -27,7 +28,7 @@ pub(crate) fn draw_studio(
     canvas.fill_rect(0, 0, width, height, ' ', BAR_INK, DARK_BG);
     let view_height = (height - 2).max(1);
     let background = STUDIO_DAY_BG.lerp(STUDIO_NIGHT_BG, app.night as f32);
-    let mesh = companion_mesh(app.game(), app.anim_time);
+    let mesh = companion_mesh(app.game(), app.anim_time, &app.models);
 
     graphics.render_3d(width, view_height, &mesh, &app.studio.camera, background);
     let backend_label = graphics.backend().short_label();
@@ -129,11 +130,6 @@ fn convert(color: PixelRgb) -> EngineRgb {
     EngineRgb::new(color.r, color.g, color.b)
 }
 
-struct RawTriangle {
-    class: char,
-    points: [Vec3; 3],
-}
-
 static STUDIO_TMESH: &str = include_str!("../../assets/models/termagotchi.tmesh");
 
 fn studio_models() -> &'static HashMap<String, Vec<RawTriangle>> {
@@ -220,8 +216,8 @@ fn model_name(game: &Game) -> String {
     format!("{prefix}{base}")
 }
 
-pub(crate) fn companion_mesh(game: &Game, time: f64) -> Mesh {
-    let sprite = sprite_for(game);
+pub(crate) fn companion_mesh(game: &Game, time: f64, models: &ModelLibrary) -> Mesh {
+    let sprite = sprite_for(game, models);
     let colors = PetColors::from_palette(&sprite.palette);
     let mut mesh = pedestal_mesh();
     let lift = if game.stage != Stage::Egg && game.sprite_set().floats() {
@@ -229,7 +225,12 @@ pub(crate) fn companion_mesh(game: &Game, time: f64) -> Mesh {
     } else {
         0.045 + (time * 2.1).sin() as f32 * 0.025
     };
-    if let Some(triangles) = studio_models().get(&model_name(game)) {
+    let key = sprite_key(game, SpriteView::Front);
+    let triangles = match game.custom_model().and_then(|id| models.find(id)) {
+        Some(model) => model.triangles(key),
+        None => studio_models().get(&model_name(game)).map(Vec::as_slice),
+    };
+    if let Some(triangles) = triangles {
         append_triangles(&mut mesh, triangles, colors, lift);
     }
     mesh
@@ -307,6 +308,7 @@ mod tests {
         for set in SpriteSet::ALL {
             let mut game = Game::new("Mochi", 1, 9);
             game.set_sprite_set(set);
+            let library = ModelLibrary::default();
             for (stage, species) in [
                 (Stage::Egg, Species::None),
                 (Stage::Baby, Species::None),
@@ -319,7 +321,7 @@ mod tests {
             ] {
                 game.stage = stage;
                 game.species = species;
-                let mesh = companion_mesh(&game, 0.0);
+                let mesh = companion_mesh(&game, 0.0, &library);
                 assert!(
                     !mesh.is_empty(),
                     "missing mesh for {set:?} {stage:?} {species:?}"
@@ -334,9 +336,10 @@ mod tests {
         let mut game = Game::new("Mochi", 1, 9);
         game.stage = Stage::Child;
         let mut shapes = Vec::new();
+        let library = ModelLibrary::default();
         for set in SpriteSet::ALL {
             game.set_sprite_set(set);
-            let mesh = companion_mesh(&game, 0.0);
+            let mesh = companion_mesh(&game, 0.0, &library);
             shapes.push(
                 mesh.vertices
                     .iter()

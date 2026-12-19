@@ -4,6 +4,7 @@ use crossterm::style::Color as C;
 
 use crate::app::{Effect, EffectKind};
 use crate::assets::AssetId;
+use crate::custom::ModelLibrary;
 use crate::game::{Game, ItemKind, MINI_COLUMNS, MINI_ROWS, MiniGame, SpriteSet, Stage};
 use termforge::EngineGraphics;
 
@@ -157,6 +158,7 @@ pub(crate) fn draw_scene(
     scene_top: i32,
     scene_rows: i32,
     game: &Game,
+    models: &ModelLibrary,
     anim: f64,
     wander: f64,
     night: f64,
@@ -174,6 +176,7 @@ pub(crate) fn draw_scene(
         width,
         scene_rows,
         game,
+        models,
         anim,
         wander,
         night,
@@ -196,6 +199,7 @@ pub(crate) fn draw_scene_in(
     area_w: i32,
     area_h: i32,
     game: &Game,
+    models: &ModelLibrary,
     anim: f64,
     wander: f64,
     night: f64,
@@ -228,7 +232,7 @@ pub(crate) fn draw_scene_in(
 
     let scale = if pixel_h >= 60 && cell_w >= 100 { 2 } else { 1 };
     let hscale = pixels.horizontal_scale();
-    let front_sprite = sprite_for(game);
+    let front_sprite = sprite_for(game, models);
     let walk_width = front_sprite.width * scale * hscale;
     let margin = (3 * scale * hscale).max(2);
     let min_center = margin + walk_width / 2;
@@ -246,7 +250,7 @@ pub(crate) fn draw_scene_in(
     let sprite = if view == SpriteView::Front {
         front_sprite
     } else {
-        sprite_for_view(game, view)
+        sprite_for_view(game, view, models)
     };
     let center_x = min_center + (span as f64 * walk.progress).round() as i32;
     let metrics = pet_metrics(w, ground_y, &sprite, scale, hscale, center_x);

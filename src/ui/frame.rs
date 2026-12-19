@@ -203,6 +203,7 @@ pub(crate) fn draw_main_frame(
         layout.screen.w,
         layout.screen.h,
         game,
+        &app.models,
         app.anim_time,
         app.wander_time,
         app.night,

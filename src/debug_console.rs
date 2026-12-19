@@ -377,6 +377,7 @@ fn set_model(game: &mut Game, args: &[&str]) -> String {
         },
     };
     game.set_sprite_set(set);
+    game.set_custom_model(None);
     format!("model = {} ({})", set.label(), set.token())
 }
 

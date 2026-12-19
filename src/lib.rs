@@ -1,6 +1,7 @@
 pub mod app;
 pub mod assets;
 pub mod clock;
+pub(crate) mod custom;
 pub mod debug_console;
 pub mod game;
 pub mod names;

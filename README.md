@@ -141,7 +141,7 @@ termagotchi [--save <PATH>]
 
 | Input | Action |
 | --- | --- |
-| Name entry `←` `→` / `[` `]` | Choose the sprite family for the new generation |
+| Name entry `←` `→` / `[` `]` | Choose a built-in sprite family or an installed custom model for the new generation |
 | Name entry `Tab` | Cycle auto-generated cute name ideas (Markov chain) |
 | `1` | **Meal** — restores satiety, adds a little weight |
 | `2` | **Treat** — boosts happiness, costs a little health and weight |
@@ -210,6 +210,19 @@ Saves happen after every care action, mini-game, on quit, and every 30 seconds w
 
 ---
 
+## 🧩 Custom models
+
+Community `.tmesh` character packs can sit in a `models/` folder beside the active save file (`~/.local/share/termagotchi/models/` by default). Their names then join the **Model** selector on the new-generation page. Selecting one shows a warning that a custom model may cause visual glitches or gameplay issues; model files are data only and are never executed.
+
+A model must be a complete lifecycle sheet using Termforge's `21 × 20`, 3× supersampled `.tmesh` grid:
+
+- `egg` in front view.
+- `baby`, `child`, `teen`, `adult_dewdrop`, `adult_spark`, and `adult_pebble`, each with `front`, `side_a`, and `side_b` views (side views face right).
+
+Each file declares its colours with the game's palette classes: `o` outline, `b` body, `l` light, `d` shade, `p` belly/skin, `c` cheek, `e` eye, `w` eye highlight, `a` accent, `h` accent highlight, and `m` mouth. The declared RGB values become the model's palette, and `e`/`w` drive blinking. Files are validated and baked in memory with the software renderer; oversized, incomplete, or malformed models are skipped with a notice, and a saved model that later disappears falls back to the saved built-in family.
+
+---
+
 ## 🛠 Development
 
 ```sh
@@ -231,6 +244,7 @@ src/game/                pure pet rules: needs, life stages, Catch the Stars
 src/game/journal.rs      badges, Hearth Level, Field Guide, keepsakes, Little Wishes
 src/names.rs             order-2 Markov chain cute-name generator
 src/store.rs             save codec, checksums, atomic writes, recovery, migration
+src/custom.rs            community .tmesh discovery, validation, and sprite baking
 src/ui/                  symbol bars, pixel scenes, sprites, pixel helpers
 src/ui/journal.rs        Pocket Journal tabs and detail pages
 src/ui/result.rs         Catch the Stars result card

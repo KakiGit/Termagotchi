@@ -75,6 +75,15 @@ impl Store {
         &self.path
     }
 
+    /// Community models live in a `models/` folder beside the save file.
+    pub fn models_dir(&self) -> PathBuf {
+        self.path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."))
+            .join("models")
+    }
+
     pub fn load(&self) -> LoadOutcome {
         match read_saved(&self.path) {
             Ok(saved) => LoadOutcome::Loaded(saved),
@@ -194,6 +203,9 @@ fn encode(game: &Game, journal: &Journal, saved_at: u64) -> String {
     add(&mut body, "stage", game.stage.token());
     add(&mut body, "species", game.species.token());
     add(&mut body, "sprite_set", game.sprite_set.token());
+    if let Some(model) = game.custom_model() {
+        add(&mut body, "custom_model", hex_encode(model));
+    }
     add(&mut body, "age", float(game.age));
     add(&mut body, "generation", game.generation);
     add(&mut body, "satiety", float(game.satiety));
@@ -411,6 +423,11 @@ fn build_saved(fields: &HashMap<&str, &str>, version: u32) -> Result<Saved, Stri
             .get("sprite_set")
             .and_then(|value| SpriteSet::from_token(value))
             .unwrap_or(SpriteSet::Classic),
+        custom_model: fields
+            .get("custom_model")
+            .map(|value| decode_hex(value))
+            .transpose()?
+            .filter(|value| !value.is_empty()),
     };
     game.sanitize();
     let journal = if version >= 3 {
