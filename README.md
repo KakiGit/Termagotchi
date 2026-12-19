@@ -157,14 +157,14 @@ termagotchi [--save <PATH>]
 | `J` | Open / close the **Pocket Journal** |
 | `W` `A` `S` `D` / arrows | Catch the Stars: move basket |
 | `Enter` / click | Continue after a Catch the Stars result card |
-| `1`–`4` / `Tab` / arrows | Journal: jump tabs, switch tabs, and select entries (or click the result card) |
+| `1`–`5` / `Tab` / arrows | Journal: jump tabs, switch tabs, and select entries (or click tabs/rows and scroll with the wheel); in the Closet, `Enter`, clicking the selected row, or clicking the preview card wears or removes an owned trinket |
 | `T` | Open the Shell Style picker — preview Meadow Mint, Berry Pop, Sky Scout, Honey Sun, Twilight Plum, or Frameless (`1`–`6` jump directly) |
 | `H` / `?` | Help |
 | `S` | Save now |
 | `Q` | Quit confirmation (`Y` saves and quits, `N` goes back) |
 | `Ctrl-C` | Open quit confirmation |
 | `Esc` | Abort mini-game, close help / Journal / result card, cancel a prompt |
-| **Mouse click** | Main screen: click care actions; result card: continue |
+| **Mouse** | Main screen: click care actions and footer shortcuts (Help, Journal, Style, Studio, Save, Quit); Journal: click tabs, rows, compact prev/next hints, and Closet preview card, wheel to move selection; confirm dialog: click a choice; result card: click to continue; Studio: drag to orbit and wheel to zoom |
 | `F2` | Debug builds (or `TERMAGOTCHI_DEBUG=1`): open the debug console to switch sprite family/stage/species, edit stats, or start a new generation (`newgen`); `Tab` completes commands and values |
 | `F3` | Toggle engine debug overlay (FPS, frame stages, input latency, backend, resolution) |
 

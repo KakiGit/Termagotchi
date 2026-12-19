@@ -649,8 +649,24 @@ impl App {
                             self.frame_skin = skin;
                             self.commit_style();
                         }
+                    } else if let Some(key) =
+                        ui::footer_key_at(self.frame_skin, width, height, mouse.column, mouse.row)
+                    {
+                        self.active_char(key.to_ascii_lowercase(), now);
                     } else {
                         self.click_action(mouse.column, mouse.row, width, height, now);
+                    }
+                }
+            }
+            Mode::ConfirmQuit => {
+                if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left))
+                    && let Some(confirmed) =
+                        ui::confirm_choice_at(width, height, mouse.column, mouse.row)
+                {
+                    if confirmed {
+                        self.confirm_quit(now);
+                    } else {
+                        self.cancel_confirm();
                     }
                 }
             }
@@ -659,6 +675,50 @@ impl App {
                     self.close_result();
                 }
             }
+            Mode::Journal => self.click_journal(mouse, width, height, now),
+            _ => {}
+        }
+    }
+
+    fn click_journal(&mut self, mouse: MouseEvent, width: u16, height: u16, now: u64) {
+        match mouse.kind {
+            MouseEventKind::Down(MouseButton::Left) => {
+                let Some(action) =
+                    ui::journal_click_at(self, width, height, mouse.column, mouse.row)
+                else {
+                    return;
+                };
+                match action {
+                    ui::JournalClick::Tab(tab) => self.switch_journal_tab(tab, now),
+                    ui::JournalClick::Step(delta) => self.move_journal_selection(delta, now),
+                    ui::JournalClick::ToggleCloset => self.toggle_closet_trinket(now),
+                    ui::JournalClick::Select(index) => match self.journal_view.tab {
+                        JournalTab::Badges => {
+                            self.journal_view.badge = index.min(BADGES.len() - 1);
+                        }
+                        JournalTab::Guide => {
+                            self.journal_view.guide = index.min(GUIDE_LOOKS - 1);
+                        }
+                        JournalTab::Album => {
+                            self.journal_view.album =
+                                index.min(self.journal.keepsakes.len().saturating_sub(1));
+                        }
+                        JournalTab::Wishes => {
+                            self.journal_view.wish = index.min(WISH_SLOTS - 1);
+                        }
+                        JournalTab::Closet => {
+                            if self.journal_view.trinket == index {
+                                self.toggle_closet_trinket(now);
+                            } else {
+                                self.journal_view.trinket = index.min(TRINKET_COUNT - 1);
+                                self.mark_closet_selection_seen(now);
+                            }
+                        }
+                    },
+                }
+            }
+            MouseEventKind::ScrollUp => self.move_journal_selection(-1, now),
+            MouseEventKind::ScrollDown => self.move_journal_selection(1, now),
             _ => {}
         }
     }

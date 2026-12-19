@@ -11,6 +11,7 @@ mod studio;
 mod theme;
 mod trinkets;
 
+pub(crate) use journal::{JournalClick, click_at as journal_click_at};
 pub(crate) use skin::SkinId;
 pub use termforge::{Canvas, Cell};
 
@@ -122,6 +123,30 @@ pub(crate) fn action_at(
     row: u16,
 ) -> Option<usize> {
     frame::action_at(skin, width, height, column, row)
+}
+
+pub(crate) fn footer_key_at(
+    skin: SkinId,
+    width: u16,
+    height: u16,
+    column: u16,
+    row: u16,
+) -> Option<char> {
+    frame::footer_key_at(skin, width, height, column, row)
+}
+
+/// Click on the confirm dialog's action row: true = confirm, false = cancel.
+pub(crate) fn confirm_choice_at(width: u16, height: u16, column: u16, row: u16) -> Option<bool> {
+    let (w, h) = (i32::from(width), i32::from(height));
+    let box_width = 54.min(w - 4);
+    let box_height = 7;
+    let box_x = (w - box_width) / 2;
+    let box_y = (h - box_height) / 2;
+    let (column, row) = (i32::from(column), i32::from(row));
+    if row != box_y + 4 || column < box_x + 1 || column >= box_x + box_width - 1 {
+        return None;
+    }
+    Some(column < box_x + box_width / 2)
 }
 
 pub(crate) fn style_picker_skin_at(

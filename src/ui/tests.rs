@@ -635,8 +635,8 @@ fn journal_closet_shows_collection_preview_and_equips() {
     assert!(text.contains("Gilded Star Cap"), "{text}");
     assert!(text.contains("Star Cap"), "{text}");
     assert!(
-        text.contains("HEAD · Worn now · Enter to take off")
-            || text.contains("Head · Worn now · Enter to take off"),
+        text.contains("HEAD · Worn now · Enter / click to take off")
+            || text.contains("Head · Worn now · Enter / click to take off"),
         "{text}"
     );
     assert!(text.contains("A night-blue cap stitched"), "{text}");
@@ -649,7 +649,7 @@ fn journal_closet_shows_collection_preview_and_equips() {
     assert_eq!(app.journal.wardrobe.equipped_in(TrinketSlot::Head), None);
     let taken_off = screen_text(&render(&app, 80, 24));
     assert!(
-        taken_off.contains("Head · Owned · Enter to wear"),
+        taken_off.contains("Head · Owned · Enter / click to wear"),
         "{taken_off}"
     );
 

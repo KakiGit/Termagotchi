@@ -170,6 +170,72 @@ pub(crate) fn action_at(
     layout.actions.iter().position(|rect| rect.contains(x, y))
 }
 
+/// Hotkey label under the mouse on the main screen's footer bar.
+pub(crate) fn footer_key_at(
+    skin: SkinId,
+    width: u16,
+    height: u16,
+    column: u16,
+    row: u16,
+) -> Option<char> {
+    let layout = main_layout(skin, i32::from(width), i32::from(height));
+    let (x, target_row) = (i32::from(column), i32::from(row));
+    let width = i32::from(width);
+    if layout.chrome != Chrome::Frameless {
+        if target_row != layout.footer_y {
+            return None;
+        }
+        let hints = [
+            ("H", "Help"),
+            ("J", "Journal"),
+            ("T", "Style"),
+            ("V", "Studio"),
+            ("S", "Save"),
+            ("Q", "Quit"),
+        ];
+        let widths: Vec<i32> = hints
+            .iter()
+            .map(|(key, label)| key.len() as i32 + 3 + label.len() as i32)
+            .collect();
+        let total = widths.iter().sum::<i32>() + (hints.len() as i32 - 1);
+        let mut cursor = ((width - total) / 2).max(1);
+        for ((key, _), hint_w) in hints.iter().zip(widths) {
+            if cursor + hint_w > width - 1 {
+                break;
+            }
+            if x >= cursor && x < cursor + hint_w {
+                return key.chars().next();
+            }
+            cursor += hint_w + 1;
+        }
+        return None;
+    }
+    if width < 64 || i32::from(height) < 15 || target_row != i32::from(height) - 1 {
+        return None;
+    }
+    let hints = [
+        ("T", "Style"),
+        ("H", "Help"),
+        ("J", "Journal"),
+        ("V", "Studio"),
+        ("S", "Save"),
+        ("Q", "Quit"),
+    ];
+    let mut cursor = 1;
+    for (key, label) in hints {
+        let needs = 3 + 1 + label.len() as i32 + 1;
+        if cursor + needs > width - 2 {
+            break;
+        }
+        let used = key.len() as i32 + 2 + 1 + label.len() as i32;
+        if x >= cursor && x < cursor + used {
+            return key.chars().next();
+        }
+        cursor += used + 1;
+    }
+    None
+}
+
 pub(crate) fn draw_main_frame(
     canvas: &mut Canvas,
     app: &App,

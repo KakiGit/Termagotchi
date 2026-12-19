@@ -363,6 +363,229 @@ fn draw_journal_content(canvas: &mut Canvas, app: &App, palette: JournalPalette,
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum JournalClick {
+    Tab(JournalTab),
+    Select(usize),
+    Step(i32),
+    ToggleCloset,
+}
+
+fn shell_tab_at(width: i32, column: i32, row: i32) -> Option<JournalTab> {
+    if row != 1 {
+        return None;
+    }
+    let mut cursor = (width - shell_tabs_width()) / 2;
+    for (index, label) in TAB_LABELS.iter().enumerate() {
+        let slot = theme::pill_width(label);
+        if column >= cursor && column < cursor + slot {
+            return Some(JournalTab::ORDER[index]);
+        }
+        cursor += slot + 2;
+    }
+    None
+}
+
+fn full_tab_at(width: i32, column: i32, row: i32) -> Option<JournalTab> {
+    if row != 0 {
+        return None;
+    }
+    if width >= 80 {
+        let widths: Vec<i32> = TAB_LABELS
+            .iter()
+            .map(|label| theme::pill_width(label))
+            .collect();
+        let total = widths.iter().sum::<i32>() + 2 * (widths.len() as i32 - 1);
+        let mut cursor = (width - 2 - total).max(24);
+        for (index, width) in widths.into_iter().enumerate() {
+            if column >= cursor && column < cursor + width {
+                return Some(JournalTab::ORDER[index]);
+            }
+            cursor += width + 2;
+        }
+    } else {
+        let total = TAB_LABELS
+            .iter()
+            .map(|label| label.chars().count() as i32)
+            .sum::<i32>()
+            + 2 * (TAB_LABELS.len() as i32 - 1);
+        let mut cursor = (width - 2 - total).max(24);
+        for (index, label) in TAB_LABELS.iter().enumerate() {
+            let span = label.chars().count() as i32 + 2;
+            if column >= cursor && column < cursor + span {
+                return Some(JournalTab::ORDER[index]);
+            }
+            cursor += span;
+        }
+    }
+    None
+}
+
+fn compact_tab_at(width: i32, column: i32, row: i32) -> Option<JournalTab> {
+    if row != 0 {
+        return None;
+    }
+    let total = TAB_LABELS
+        .iter()
+        .map(|label| label.chars().count() as i32)
+        .sum::<i32>()
+        + 2 * (TAB_LABELS.len() as i32 - 1);
+    let mut cursor = (width - 2 - total).max(12);
+    for (index, label) in TAB_LABELS.iter().enumerate() {
+        let span = label.chars().count() as i32 + 2;
+        if column >= cursor && column < cursor + span {
+            return Some(JournalTab::ORDER[index]);
+        }
+        cursor += span;
+    }
+    None
+}
+
+fn integrated_areas(inner: frame::Rect) -> (Area, Area) {
+    let gap = 2;
+    let available = inner.w - 2 - gap;
+    let left_w = ((available * 44) / 100).clamp(30, 44);
+    let right_w = available - left_w;
+    let page_y = inner.y + 2;
+    let page_h = inner.h - 3;
+    let left = Area {
+        x: inner.x + 1,
+        y: page_y,
+        w: left_w,
+        h: page_h,
+    };
+    let right = Area {
+        x: left.x + left_w + gap,
+        y: page_y,
+        w: right_w,
+        h: page_h,
+    };
+    (left.inner(), right.inner())
+}
+
+fn full_page_areas(width: i32, height: i32) -> (Area, Area) {
+    let gap = 2;
+    let available = width - 4 - gap;
+    let left_w = ((available * 44) / 100).clamp(30, 44);
+    let right_w = available - left_w;
+    let page_y = 4;
+    let page_h = height - 6;
+    let left = Area {
+        x: 2,
+        y: page_y,
+        w: left_w,
+        h: page_h,
+    };
+    let right = Area {
+        x: left.x + left_w + gap,
+        y: page_y,
+        w: right_w,
+        h: page_h,
+    };
+    (left.inner(), right.inner())
+}
+
+fn compact_page_area(width: i32, height: i32) -> Area {
+    let page_x = 1;
+    let page_y = 2;
+    let page_w = width - 2;
+    let page_h = height - 3;
+    Area {
+        x: page_x + 1,
+        y: page_y + 1,
+        w: page_w - 2,
+        h: page_h - 2,
+    }
+}
+
+fn contains(area: Area, x: i32, y: i32) -> bool {
+    x >= area.x && y >= area.y && x < area.x + area.w && y < area.y + area.h
+}
+
+fn sidebar_click(app: &App, tab: JournalTab, area: Area, x: i32, y: i32) -> Option<JournalClick> {
+    if !contains(area, x, y) {
+        return None;
+    }
+    let rows = sidebar_rows(app, tab);
+    if rows.is_empty() {
+        return None;
+    }
+    let selected = sidebar_selected_index(app, tab);
+    let selected_pos = rows
+        .iter()
+        .position(|row| matches!(row, SideRow::Item(index) if *index == selected))
+        .unwrap_or(0);
+    let view_rows = (area.h - 1).max(1) as usize;
+    let (start, end) = window(rows.len(), selected_pos, view_rows);
+    let relative = (y - area.y) as usize;
+    if relative >= end - start {
+        return None;
+    }
+    match rows[start + relative] {
+        SideRow::Item(index) => Some(JournalClick::Select(index)),
+        SideRow::Header { .. } => None,
+    }
+}
+
+fn content_click(app: &App, left: Area, right: Area, x: i32, y: i32) -> Option<JournalClick> {
+    let tab = app.journal_view.tab;
+    if let Some(click) = sidebar_click(app, tab, left, x, y) {
+        return Some(click);
+    }
+    if tab == JournalTab::Closet && contains(right, x, y) {
+        return Some(JournalClick::ToggleCloset);
+    }
+    None
+}
+
+pub(crate) fn click_at(
+    app: &App,
+    width: u16,
+    height: u16,
+    column: u16,
+    row: u16,
+) -> Option<JournalClick> {
+    let (w, h) = (i32::from(width), i32::from(height));
+    let (x, y) = (i32::from(column), i32::from(row));
+    if x < 0 || y < 0 || x >= w || y >= h {
+        return None;
+    }
+    let skin_id = app.frame_skin();
+    if skin::frame(skin_id).is_some()
+        && let Some(inner) = frame::journal_shell(w, h, skin_id)
+    {
+        if let Some(tab) = shell_tab_at(w, x, y) {
+            return Some(JournalClick::Tab(tab));
+        }
+        let (left, right) = integrated_areas(inner);
+        return content_click(app, left, right, x, y);
+    }
+    if w >= 72 && h >= 20 {
+        if let Some(tab) = full_tab_at(w, x, y) {
+            return Some(JournalClick::Tab(tab));
+        }
+        let (left, right) = full_page_areas(w, h);
+        return content_click(app, left, right, x, y);
+    }
+    if let Some(tab) = compact_tab_at(w, x, y) {
+        return Some(JournalClick::Tab(tab));
+    }
+    let area = compact_page_area(w, h);
+    if !contains(area, x, y) {
+        return None;
+    }
+    if y == area.y + 7 {
+        return Some(JournalClick::Step(1));
+    }
+    if y == area.y + 6 {
+        return Some(JournalClick::Step(-1));
+    }
+    if app.journal_view.tab == JournalTab::Closet && y > area.y && y <= area.y + 4 {
+        return Some(JournalClick::ToggleCloset);
+    }
+    None
+}
+
 fn draw_backdrop(canvas: &mut Canvas, palette: JournalPalette) {
     let (w, h) = (canvas.width(), canvas.height());
     let specks: [(f64, f64, char, C); 12] = [
@@ -886,6 +1109,86 @@ fn build_badge_rows() -> Vec<SideRow> {
     rows
 }
 
+fn build_guide_rows() -> Vec<SideRow> {
+    let mut rows = Vec::new();
+    for species in crate::game::journal::GUIDE_SPECIES {
+        let (_, ink) = species_palette(species);
+        rows.push(SideRow::Header {
+            label: species.label(),
+            ink,
+        });
+        for palette in 0..crate::game::journal::PALETTE_NAMES.len() {
+            let index = crate::game::journal::look_index(species, palette as u8).expect("look");
+            rows.push(SideRow::Item(index));
+        }
+    }
+    rows
+}
+
+fn build_album_rows(count: usize) -> Vec<SideRow> {
+    let mut rows = vec![SideRow::Header {
+        label: "REMEMBERED",
+        ink: theme::ROSE_INK,
+    }];
+    rows.extend((0..count).map(SideRow::Item));
+    rows
+}
+
+fn build_wish_rows() -> Vec<SideRow> {
+    let mut rows = vec![SideRow::Header {
+        label: "LITTLE WISHES",
+        ink: theme::LAVENDER_INK,
+    }];
+    rows.extend((0..WISH_SLOTS).map(SideRow::Item));
+    rows
+}
+
+fn build_closet_rows() -> Vec<SideRow> {
+    let mut rows = Vec::new();
+    let mut current_slot = None;
+    for def in grouped_trinkets() {
+        if current_slot != Some(def.slot) {
+            current_slot = Some(def.slot);
+            rows.push(SideRow::Header {
+                label: slot_heading(def.slot),
+                ink: slot_palette(def.slot).1,
+            });
+        }
+        rows.push(SideRow::Item(def.id.catalog_index()));
+    }
+    rows
+}
+
+fn sidebar_rows(app: &App, tab: JournalTab) -> Vec<SideRow> {
+    match tab {
+        JournalTab::Badges => build_badge_rows(),
+        JournalTab::Guide => build_guide_rows(),
+        JournalTab::Album => {
+            let count = app.journal.keepsakes.len();
+            if count == 0 {
+                Vec::new()
+            } else {
+                build_album_rows(count)
+            }
+        }
+        JournalTab::Wishes => build_wish_rows(),
+        JournalTab::Closet => build_closet_rows(),
+    }
+}
+
+fn sidebar_selected_index(app: &App, tab: JournalTab) -> usize {
+    match tab {
+        JournalTab::Badges => app.journal_view.badge.min(BADGES.len() - 1),
+        JournalTab::Guide => app.journal_view.guide.min(GUIDE_LOOKS - 1),
+        JournalTab::Album => app
+            .journal_view
+            .album
+            .min(app.journal.keepsakes.len().saturating_sub(1)),
+        JournalTab::Wishes => app.journal_view.wish.min(WISH_SLOTS - 1),
+        JournalTab::Closet => app.journal_view.trinket.min(TRINKET_COUNT - 1),
+    }
+}
+
 fn draw_badge_list(canvas: &mut Canvas, app: &App, area: Area) {
     let selected = app.journal_view.badge.min(BADGES.len() - 1);
     let rows = build_badge_rows();
@@ -925,18 +1228,7 @@ fn draw_badge_list(canvas: &mut Canvas, app: &App, area: Area) {
 
 fn draw_guide_list(canvas: &mut Canvas, app: &App, area: Area) {
     let selected = app.journal_view.guide.min(GUIDE_LOOKS - 1);
-    let mut rows = Vec::new();
-    for species in crate::game::journal::GUIDE_SPECIES {
-        let (_, ink) = species_palette(species);
-        rows.push(SideRow::Header {
-            label: species.label(),
-            ink,
-        });
-        for palette in 0..crate::game::journal::PALETTE_NAMES.len() {
-            let index = crate::game::journal::look_index(species, palette as u8).expect("look");
-            rows.push(SideRow::Item(index));
-        }
-    }
+    let rows = build_guide_rows();
     let selected_pos = rows
         .iter()
         .position(|row| matches!(row, SideRow::Item(index) if *index == selected))
@@ -993,11 +1285,7 @@ fn draw_guide_list(canvas: &mut Canvas, app: &App, area: Area) {
 fn draw_wish_list(canvas: &mut Canvas, app: &App, area: Area) {
     let selected = app.journal_view.wish.min(WISH_SLOTS - 1);
     let views = app.journal.wish_views();
-    let mut rows = vec![SideRow::Header {
-        label: "LITTLE WISHES",
-        ink: theme::LAVENDER_INK,
-    }];
-    rows.extend((0..WISH_SLOTS).map(SideRow::Item));
+    let rows = build_wish_rows();
     let selected_pos = selected + 1;
     let content_x = area.x + 1;
     let content_w = area.w - 2;
@@ -1124,11 +1412,7 @@ fn draw_album_list(canvas: &mut Canvas, app: &App, area: Area) {
     }
 
     let selected = app.journal_view.album.min(count - 1);
-    let mut rows = vec![SideRow::Header {
-        label: "REMEMBERED",
-        ink: theme::ROSE_INK,
-    }];
-    rows.extend((0..count).map(SideRow::Item));
+    let rows = build_album_rows(count);
     let content_w = area.w - 2;
     draw_sidebar_rows(
         canvas,
@@ -1989,9 +2273,12 @@ fn trinket_action_line(app: &App, owned: bool, worn: bool) -> (String, C) {
         return ("Worn · hatch to show it off".to_string(), CLOSET_INK);
     }
     if worn {
-        ("Worn now · Enter to take off".to_string(), CLOSET_INK)
+        (
+            "Worn now · Enter / click to take off".to_string(),
+            CLOSET_INK,
+        )
     } else {
-        ("Owned · Enter to wear".to_string(), theme::MINT_INK)
+        ("Owned · Enter / click to wear".to_string(), theme::MINT_INK)
     }
 }
 
@@ -2054,22 +2341,11 @@ fn draw_closet_info(
 fn draw_closet_list(canvas: &mut Canvas, app: &App, area: Area) {
     let selected = app.journal_view.trinket.min(TRINKET_COUNT - 1);
     let selected_id = catalog()[selected].id;
-    let mut rows = Vec::new();
-    let mut selected_pos = 0;
-    let mut current_slot = None;
-    for def in grouped_trinkets() {
-        if current_slot != Some(def.slot) {
-            current_slot = Some(def.slot);
-            rows.push(SideRow::Header {
-                label: slot_heading(def.slot),
-                ink: slot_palette(def.slot).1,
-            });
-        }
-        if def.id == selected_id {
-            selected_pos = rows.len();
-        }
-        rows.push(SideRow::Item(def.id.catalog_index()));
-    }
+    let rows = build_closet_rows();
+    let selected_pos = rows
+        .iter()
+        .position(|row| matches!(row, SideRow::Item(index) if catalog()[*index].id == selected_id))
+        .unwrap_or(0);
     let content_x = area.x + 1;
     let content_w = area.w - 2;
     let journal = &app.journal;

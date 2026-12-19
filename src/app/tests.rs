@@ -1318,3 +1318,159 @@ fn closet_equips_toggle_save_and_survive_a_new_generation() {
 fn journal_after_reload(store: &Store) -> Journal {
     App::new(store.clone(), 100, 1).journal
 }
+
+fn journal_click_target(
+    app: &App,
+    width: u16,
+    height: u16,
+    wanted: crate::ui::JournalClick,
+) -> (u16, u16) {
+    (0..height)
+        .flat_map(|row| (0..width).map(move |column| (column, row)))
+        .find(|&(column, row)| {
+            crate::ui::journal_click_at(app, width, height, column, row) == Some(wanted)
+        })
+        .expect("visible journal click target")
+}
+
+fn click_journal(
+    app: &mut App,
+    width: u16,
+    height: u16,
+    wanted: crate::ui::JournalClick,
+    now: u64,
+) {
+    let (column, row) = journal_click_target(app, width, height, wanted);
+    app.handle_mouse(
+        mouse(
+            crossterm::event::MouseEventKind::Down(MouseButton::Left),
+            column,
+            row,
+        ),
+        width,
+        height,
+        now,
+    );
+}
+
+#[test]
+fn journal_mouse_clicks_tabs_rows_closet_items_and_scrolls() {
+    let (_dir, store) = temp_store();
+    save_pet(&store, &child_game(), 100).expect("save");
+    let mut app = App::new(store.clone(), 100, 1);
+    press(&mut app, KeyCode::Char('1'), 100);
+    press(&mut app, KeyCode::Char('4'), 100);
+    press(&mut app, KeyCode::Char('2'), 100);
+    let look = crate::game::journal::look_index(Species::Dewdrop, 0).expect("look");
+    app.journal.stats.looks_seen |= 1 << look;
+    let second_head = TrinketId::BubbleCrown;
+    press(&mut app, KeyCode::Char('j'), 100);
+    assert_eq!(app.mode(), Mode::Journal);
+
+    for (w, h) in [(80, 24), (100, 28), (50, 13)] {
+        click_journal(
+            &mut app,
+            w,
+            h,
+            crate::ui::JournalClick::Tab(JournalTab::Guide),
+            100,
+        );
+        assert_eq!(app.journal_view.tab, JournalTab::Guide, "{w}x{h}");
+    }
+
+    click_journal(
+        &mut app,
+        80,
+        24,
+        crate::ui::JournalClick::Tab(JournalTab::Closet),
+        100,
+    );
+    assert_eq!(app.journal_view.tab, JournalTab::Closet);
+    assert_eq!(app.journal_view.trinket, 0);
+
+    let second = crate::ui::JournalClick::Select(second_head.catalog_index());
+    click_journal(&mut app, 80, 24, second, 100);
+    assert_eq!(app.journal_view.trinket, second_head.catalog_index());
+    click_journal(&mut app, 80, 24, second, 100);
+    assert_eq!(
+        app.journal.wardrobe.equipped_in(TrinketSlot::Head),
+        Some(second_head),
+        "clicking the selected owned row toggles it on"
+    );
+
+    click_journal(&mut app, 80, 24, crate::ui::JournalClick::ToggleCloset, 100);
+    assert_eq!(app.journal.wardrobe.equipped_in(TrinketSlot::Head), None);
+
+    let locked = crate::ui::JournalClick::Select(TrinketId::HeartBeret.catalog_index());
+    click_journal(&mut app, 80, 24, locked, 100);
+    assert_eq!(
+        app.journal_view.trinket,
+        TrinketId::HeartBeret.catalog_index()
+    );
+    click_journal(&mut app, 80, 24, crate::ui::JournalClick::ToggleCloset, 100);
+    assert_eq!(app.journal.wardrobe.equipped_in(TrinketSlot::Head), None);
+
+    app.handle_mouse(
+        mouse(crossterm::event::MouseEventKind::ScrollDown, 40, 12),
+        80,
+        24,
+        100,
+    );
+    assert_eq!(
+        app.journal_view.trinket,
+        TrinketId::AppleBeret.catalog_index(),
+        "wheel scroll moves to the next visible Closet row"
+    );
+
+    click_journal(
+        &mut app,
+        50,
+        13,
+        crate::ui::JournalClick::Tab(JournalTab::Wishes),
+        100,
+    );
+    assert_eq!(app.journal_view.tab, JournalTab::Wishes);
+    click_journal(&mut app, 50, 13, crate::ui::JournalClick::Step(1), 100);
+    assert_eq!(app.journal_view.wish, 1);
+}
+
+#[test]
+fn main_footer_and_confirm_dialog_respond_to_mouse_clicks() {
+    let (_dir, store) = temp_store();
+    save_pet(&store, &child_game(), 100).expect("save");
+    let mut app = App::new(store.clone(), 100, 1);
+    let skin = app.frame_skin;
+    let (column, row) = (0..24)
+        .flat_map(|row| (0..80).map(move |column| (column, row)))
+        .find(|&(column, row)| crate::ui::footer_key_at(skin, 80, 24, column, row) == Some('J'))
+        .expect("Journal footer hint");
+    app.handle_mouse(
+        mouse(
+            crossterm::event::MouseEventKind::Down(MouseButton::Left),
+            column,
+            row,
+        ),
+        80,
+        24,
+        100,
+    );
+    assert_eq!(app.mode(), Mode::Journal);
+
+    press(&mut app, KeyCode::Char('q'), 100);
+    assert_eq!(app.mode(), Mode::ConfirmQuit);
+    let (column, row) = (0..24)
+        .flat_map(|row| (0..80).map(move |column| (column, row)))
+        .find(|&(column, row)| crate::ui::confirm_choice_at(80, 24, column, row) == Some(false))
+        .expect("cancel half of the confirm dialog");
+    app.handle_mouse(
+        mouse(
+            crossterm::event::MouseEventKind::Down(MouseButton::Left),
+            column,
+            row,
+        ),
+        80,
+        24,
+        100,
+    );
+    assert_eq!(app.mode(), Mode::Journal, "cancel returns to the Journal");
+}
