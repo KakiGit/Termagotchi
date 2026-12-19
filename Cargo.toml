@@ -1,6 +1,6 @@
 [package]
 name = "termagotchi"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 default-run = "termagotchi"
 description = "A cozy pixel-art terminal pet with a 3D Studio, powered by the Termforge shell game engine."
