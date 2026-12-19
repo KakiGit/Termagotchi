@@ -400,7 +400,6 @@ fn catching_items_changes_the_score() {
     assert!(game.items.is_empty());
 
     game.player = 0;
-    game.visual_x = 0.0;
     game.score = 5;
     game.items.push(Item {
         col: 0,
@@ -422,20 +421,14 @@ fn catching_items_changes_the_score() {
 }
 
 #[test]
-fn the_basket_glides_toward_the_chosen_column() {
-    let mut rng = Rng::from_seed(3);
+fn the_basket_moves_one_column_per_direction_step() {
     let mut game = MiniGame::new();
-    for _ in 0..4 {
-        game.move_left();
-    }
-    assert_eq!(game.player, 0);
-    game.tick(0.05, &mut rng);
-    assert!(game.visual_x < 4.0);
-    assert!(game.visual_x > 0.0);
-    for _ in 0..20 {
-        game.tick(0.05, &mut rng);
-    }
-    assert_eq!(game.visual_x, 0.0);
+    let start = game.player;
+    game.move_left();
+    assert_eq!(game.player, start - 1);
+    game.move_right();
+    game.move_right();
+    assert_eq!(game.player, start + 1);
 }
 
 #[test]

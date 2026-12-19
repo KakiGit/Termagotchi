@@ -9,7 +9,6 @@ const SPAWN_INTERVAL: f64 = 0.55;
 const FINAL_RAMP_SECS: f64 = 6.0;
 const FINAL_SPAWN_INTERVAL: f64 = 0.44;
 const MAX_TICK: f64 = 0.25;
-const BASKET_SPEED: f64 = 24.0;
 const CATCH_RADIUS: f64 = 0.6;
 const CATCH_FLASH_SECS: f64 = 0.45;
 const COMBO_STEP: u32 = 5;
@@ -102,7 +101,6 @@ pub fn star_bar(rating: u32) -> String {
 #[derive(Debug, Clone)]
 pub struct MiniGame {
     pub player: usize,
-    pub visual_x: f64,
     pub items: Vec<Item>,
     pub score: i32,
     pub combo: u32,
@@ -122,7 +120,6 @@ impl MiniGame {
         let player = COLUMNS / 2;
         Self {
             player,
-            visual_x: player as f64,
             items: Vec::new(),
             score: 0,
             combo: 0,
@@ -169,7 +166,6 @@ impl MiniGame {
     pub fn tick(&mut self, dt: f64, rng: &mut Rng) -> Option<MiniSummary> {
         let dt = dt.clamp(0.0, MAX_TICK);
         self.elapsed += dt;
-        self.slide_basket(dt);
         self.age_catch_flash(dt);
         self.spawn_timer -= dt;
         self.spawn_due_items(rng);
@@ -236,16 +232,6 @@ impl MiniGame {
         }
     }
 
-    fn slide_basket(&mut self, dt: f64) {
-        let target = self.player as f64;
-        let max_step = BASKET_SPEED * dt;
-        let delta = (target - self.visual_x).clamp(-max_step, max_step);
-        self.visual_x += delta;
-        if (target - self.visual_x).abs() < 0.001 {
-            self.visual_x = target;
-        }
-    }
-
     fn fall(&mut self, dt: f64) {
         let mut still_falling = Vec::with_capacity(self.items.len());
         let mut caught = Vec::new();
@@ -253,7 +239,7 @@ impl MiniGame {
             item.y += FALL_SPEED * dt;
             if item.y < ROWS {
                 still_falling.push(item);
-            } else if (item.col as f64 - self.visual_x).abs() <= CATCH_RADIUS {
+            } else if (item.col as f64 - self.player as f64).abs() <= CATCH_RADIUS {
                 caught.push(item.kind);
             }
         }

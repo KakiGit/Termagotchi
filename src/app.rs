@@ -28,6 +28,7 @@ const TOAST_SECS: f64 = 3.0;
 const MAX_NAME_LEN: usize = 12;
 const DEFAULT_NAME: &str = "Mochi";
 const MINI_HOLD_STEP: f64 = 0.075;
+const MINI_HOLD_DELAY: f64 = 0.25;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -487,12 +488,12 @@ impl App {
             self.mini_step_timer = 0.0;
             return;
         }
+        let direction = if dx < 0.0 { -1 } else { 1 };
         self.mini_step_timer -= dt;
-        if self.mini_step_timer > 0.0 {
-            return;
+        while self.mini_step_timer <= 0.0 {
+            self.step_mini(direction);
+            self.mini_step_timer += MINI_HOLD_STEP;
         }
-        self.step_mini(if dx < 0.0 { -1 } else { 1 });
-        self.mini_step_timer = MINI_HOLD_STEP;
     }
 
     fn step_mini(&mut self, direction: i32) {
@@ -578,9 +579,14 @@ impl App {
             return;
         }
         let repeated = key.kind == KeyEventKind::Repeat;
-        let fresh_press = self
-            .holds
-            .press(&key.code, repeated, !self.reliable_release);
+        // Release-reporting terminals already track the held press; a repeat
+        // arriving after release must not resurrect the hold.
+        let fresh_press = if self.reliable_release && repeated {
+            false
+        } else {
+            self.holds
+                .press(&key.code, repeated, !self.reliable_release)
+        };
 
         if self.debug.is_open() {
             let action = self.debug.handle_key(key, &mut self.game);
@@ -1107,8 +1113,9 @@ impl App {
         };
         if self.reliable_release {
             if fresh_press {
+                // One tap moves one column; auto-repeat only after a real hold.
                 self.step_mini(direction);
-                self.mini_step_timer = MINI_HOLD_STEP;
+                self.mini_step_timer = MINI_HOLD_DELAY;
             }
         } else if self.mini_step_timer <= 0.0 {
             // Legacy terminals report repeats as presses without key-up.

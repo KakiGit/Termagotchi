@@ -457,6 +457,112 @@ fn holding_a_direction_moves_the_mini_basket_until_release() {
     assert_eq!(app.mini().expect("mini").player, moved);
 }
 #[test]
+fn stale_repeat_after_release_does_not_move_the_mini_basket() {
+    use crossterm::event::{KeyEventKind, KeyEventState};
+
+    let (_dir, store) = temp_store();
+    save_pet(&store, &child_game(), 100).expect("save");
+    let mut app = App::new(store.clone(), 100, 1);
+    press(&mut app, KeyCode::Char('3'), 100);
+    let start = app.mini().expect("mini").player;
+    app.handle_key(key(KeyCode::Right), 100);
+    app.handle_key(
+        KeyEvent {
+            code: KeyCode::Right,
+            modifiers: KeyModifiers::NONE,
+            kind: KeyEventKind::Release,
+            state: KeyEventState::NONE,
+        },
+        100,
+    );
+    let moved = app.mini().expect("mini").player;
+    app.handle_key(
+        KeyEvent {
+            code: KeyCode::Right,
+            modifiers: KeyModifiers::NONE,
+            kind: KeyEventKind::Repeat,
+            state: KeyEventState::NONE,
+        },
+        100,
+    );
+    for _ in 0..10 {
+        app.tick(0.05, 100);
+    }
+    assert_eq!(app.mini().expect("mini").player, moved);
+    assert!(moved > start);
+}
+
+fn mini_hold_position(ticks: &[f64]) -> usize {
+    let (_dir, store) = temp_store();
+    save_pet(&store, &child_game(), 100).expect("save");
+    let mut app = App::new(store.clone(), 100, 1);
+    press(&mut app, KeyCode::Char('3'), 100);
+    app.handle_key(key(KeyCode::Right), 100);
+    for &dt in ticks {
+        app.tick(dt, 100);
+    }
+    app.mini().expect("mini").player
+}
+
+#[test]
+fn tapping_a_direction_moves_exactly_one_column() {
+    use crossterm::event::{KeyEventKind, KeyEventState};
+
+    for tap_secs in [0.05_f64, 0.12, 0.20] {
+        let (_dir, store) = temp_store();
+        save_pet(&store, &child_game(), 100).expect("save");
+        let mut app = App::new(store.clone(), 100, 1);
+        press(&mut app, KeyCode::Char('3'), 100);
+        let start = app.mini().expect("mini").player;
+        app.handle_key(key(KeyCode::Right), 100);
+        for _ in 0..(tap_secs / 0.01).round() as usize {
+            app.tick(0.01, 100);
+        }
+        app.handle_key(
+            KeyEvent {
+                code: KeyCode::Right,
+                modifiers: KeyModifiers::NONE,
+                kind: KeyEventKind::Release,
+                state: KeyEventState::NONE,
+            },
+            100,
+        );
+        for _ in 0..20 {
+            app.tick(0.01, 100);
+        }
+        assert_eq!(app.mini().expect("mini").player, start + 1);
+    }
+}
+
+#[test]
+fn equal_mini_holds_move_the_same_distance_regardless_of_tick_size() {
+    let start = mini_hold_position(&[]);
+    // `start` includes the press step; holding 0.42s repeats after 0.25s.
+    let expected = start + 3;
+    let fine = vec![0.01; 42];
+    let coarse = vec![0.06; 7];
+    let mixed = [
+        0.02, 0.015, 0.005, 0.04, 0.03, 0.01, 0.05, 0.01, 0.02, 0.04, 0.07, 0.03, 0.05, 0.03,
+    ];
+    assert_eq!(mini_hold_position(&fine), expected);
+    assert_eq!(mini_hold_position(&coarse), expected);
+    assert_eq!(mini_hold_position(&mixed), expected);
+}
+
+#[test]
+fn reversing_direction_resets_mini_hold_cadence() {
+    let (_dir, store) = temp_store();
+    save_pet(&store, &child_game(), 100).expect("save");
+    let mut app = App::new(store.clone(), 100, 1);
+    press(&mut app, KeyCode::Char('3'), 100);
+    let start = app.mini().expect("mini").player;
+    app.handle_key(key(KeyCode::Left), 100);
+    app.tick(0.05, 100);
+    app.handle_key(key(KeyCode::Right), 100);
+    app.tick(0.05, 100);
+    assert_eq!(app.mini().expect("mini").player, start);
+}
+#[test]
 fn legacy_terminals_tap_and_repeat_without_coasting() {
     let (_dir, store) = temp_store();
     save_pet(&store, &child_game(), 100).expect("save");

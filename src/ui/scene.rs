@@ -1807,7 +1807,7 @@ pub(crate) fn default_bubble(game: &Game) -> String {
 }
 
 /// The pixel-art catching mini-game: a moonlit meadow, falling pixel treats,
-/// and a smoothly gliding basket with a little catch flash.
+/// and a basket with a little catch flash.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_minigame_scene(
     canvas: &mut Canvas,
@@ -1874,7 +1874,7 @@ pub(crate) fn draw_minigame_scene(
         draw_mini_item(&mut pixels, item.kind, px, py, scale);
     }
 
-    let basket_x = column_x(mini.visual_x);
+    let basket_x = column_x(mini.player as f64);
     pixels.ellipse_blend(
         basket_x,
         ground_y,
