@@ -9,6 +9,7 @@ mod skin;
 mod sprites;
 mod studio;
 mod theme;
+mod trinkets;
 
 pub(crate) use skin::SkinId;
 pub use termforge::{Canvas, Cell};
@@ -480,6 +481,7 @@ fn draw_main_classic(canvas: &mut Canvas, app: &App, color: bool, graphics: &mut
         (height - 3, height - 2, Some(height - 1))
     };
     let game = app.game();
+    let worn = app.worn_trinkets();
     let fresh = app.recent_message().map(str::to_owned);
     let bubble = if app.capture_mode || (compact && fresh.is_some()) {
         None
@@ -493,6 +495,7 @@ fn draw_main_classic(canvas: &mut Canvas, app: &App, color: bool, graphics: &mut
         scene_rows,
         game,
         &app.models,
+        &worn,
         app.anim_time,
         app.wander_time,
         app.night,
@@ -603,6 +606,7 @@ fn draw_name_entry_full(
         height - 2,
         &preview,
         &app.models,
+        &[None; 3],
         app.anim_time,
         app.anim_time,
         0.0,
@@ -689,6 +693,7 @@ fn draw_name_entry_compact(
         scene_rows,
         &preview,
         &app.models,
+        &[None; 3],
         app.anim_time,
         app.anim_time,
         0.0,
@@ -1300,6 +1305,7 @@ fn draw_dead(canvas: &mut Canvas, app: &App, color: bool, graphics: &mut EngineG
 
 fn draw_dead_full(canvas: &mut Canvas, app: &App, color: bool, graphics: &mut EngineGraphics) {
     let game = app.game();
+    let worn = app.worn_trinkets();
     let w = canvas.width();
     let height = canvas.height();
     scene::draw_scene(
@@ -1309,6 +1315,7 @@ fn draw_dead_full(canvas: &mut Canvas, app: &App, color: bool, graphics: &mut En
         height - 2,
         game,
         &app.models,
+        &worn,
         app.anim_time,
         app.wander_time,
         1.0,
@@ -1454,6 +1461,7 @@ fn draw_dead_compact(canvas: &mut Canvas, app: &App, color: bool, graphics: &mut
     );
 
     let scene_rows = height - 4;
+    let worn = app.worn_trinkets();
     scene::draw_scene(
         canvas,
         graphics,
@@ -1461,6 +1469,7 @@ fn draw_dead_compact(canvas: &mut Canvas, app: &App, color: bool, graphics: &mut
         scene_rows,
         game,
         &app.models,
+        &worn,
         app.anim_time,
         app.wander_time,
         1.0,

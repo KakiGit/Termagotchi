@@ -6,12 +6,30 @@
 //! Hearth levels.
 
 use super::minigame::{MiniSummary, rating_for};
+use super::rewards::{RewardSource, item_for, rewards, source_for, source_order};
+use super::wardrobe::{TrinketId, Wardrobe};
 use super::{Action, DeathCause, Event, Game, Species, Stage};
 
 pub const WISH_SLOTS: usize = 3;
 pub const KEEPSAKE_LIMIT: usize = 12;
 pub const GUIDE_LOOKS: usize = 18;
 pub const MAX_XP: u64 = 1_000_000_000;
+/// Total fulfilled wishes needed to reach each collectable wish stage.
+pub const WISH_REWARD_STAGES: [u32; 6] = [1, 5, 15, 30, 60, 100];
+
+pub fn wish_reward_stages(wishes_done: u32) -> u32 {
+    WISH_REWARD_STAGES
+        .iter()
+        .filter(|&&target| wishes_done >= target)
+        .count() as u32
+}
+
+pub fn next_wish_reward_stage(wishes_done: u32) -> Option<u32> {
+    WISH_REWARD_STAGES
+        .iter()
+        .copied()
+        .find(|&target| wishes_done < target)
+}
 
 pub const GUIDE_SPECIES: [Species; 3] = [Species::Dewdrop, Species::Spark, Species::Pebble];
 pub const PALETTE_NAMES: [&str; 6] = ["Classic", "Peach", "Mint", "Lilac", "Sky", "Rose"];
@@ -518,9 +536,22 @@ pub struct Hearth {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JournalEvent {
-    BadgeUnlocked { badge: &'static str, tier: u8 },
-    WishCompleted { kind: WishKind, xp: u64 },
-    LevelUp { level: u32 },
+    BadgeUnlocked {
+        badge: &'static str,
+        tier: u8,
+    },
+    WishCompleted {
+        kind: WishKind,
+        xp: u64,
+    },
+    TrinketUnlocked {
+        id: TrinketId,
+        source: RewardSource,
+        auto_equipped: bool,
+    },
+    LevelUp {
+        level: u32,
+    },
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -552,10 +583,13 @@ pub struct Journal {
     pub stats: JournalStats,
     pub unlocked: Vec<Stamp>,
     pub keepsakes: Vec<Keepsake>,
+    pub wardrobe: Wardrobe,
     pub xp: u64,
     pub wishes: [Wish; WISH_SLOTS],
     pub wish_cursor: usize,
     pub(crate) last_level: u32,
+    /// Rewards completed since the last refresh, drained into unlock events.
+    pub(crate) pending_rewards: Vec<RewardSource>,
 }
 
 impl Default for Journal {
@@ -569,6 +603,7 @@ impl PartialEq for Journal {
         self.stats == other.stats
             && self.unlocked == other.unlocked
             && self.keepsakes == other.keepsakes
+            && self.wardrobe == other.wardrobe
             && self.xp == other.xp
             && self.wishes == other.wishes
             && self.wish_cursor == other.wish_cursor
@@ -583,6 +618,7 @@ impl Journal {
             stats: JournalStats::default(),
             unlocked: Vec::new(),
             keepsakes: Vec::new(),
+            wardrobe: Wardrobe::new(),
             xp: 0,
             wishes: [
                 Wish {
@@ -600,34 +636,8 @@ impl Journal {
             ],
             wish_cursor: WISH_SLOTS,
             last_level: 1,
+            pending_rewards: Vec::new(),
         }
-    }
-
-    /// Seed a journal for a pre-journal save without inventing a toast storm.
-    pub fn adopted(game: &Game) -> Self {
-        let mut journal = Self::new();
-        journal.stats.generations = game.generation.max(1);
-        if game.stage != Stage::Egg {
-            journal.stats.hatches = 1;
-        }
-        if game.stage >= Stage::Adult {
-            journal.discover(game.species, game.palette(), false);
-            if game.stage == Stage::Elder {
-                journal.stats.elders_raised = 1;
-            }
-            if game.care_mistakes == 0 {
-                journal.stats.perfect_adults = 1;
-            }
-        }
-        if !game.alive {
-            journal.push_keepsake(game);
-        }
-        for index in 0..WISH_SLOTS {
-            let metric = journal.wishes[index].kind.def().metric;
-            journal.wishes[index].baseline = journal.metric(metric);
-        }
-        let _ = journal.refresh();
-        journal
     }
 
     /// Prepare a loaded journal for use, dropping anything the catalog no longer knows.
@@ -635,24 +645,31 @@ impl Journal {
         self.xp = self.xp.min(MAX_XP);
         self.stats.species_seen &= 0b111;
         self.stats.looks_seen &= (1 << GUIDE_LOOKS) - 1;
-        self.unlocked = self
-            .unlocked
+        let old_stamps = self.unlocked.clone();
+        self.unlocked = BADGES
             .iter()
-            .copied()
-            .filter(|stamp| {
-                find_badge(stamp.badge)
-                    .is_some_and(|def| usize::from(stamp.tier) < def.targets.len())
+            .flat_map(|def| {
+                def.targets
+                    .iter()
+                    .enumerate()
+                    .take_while(|(tier, _)| {
+                        old_stamps.contains(&Stamp {
+                            badge: def.id,
+                            tier: *tier as u8,
+                        })
+                    })
+                    .map(|(tier, _)| Stamp {
+                        badge: def.id,
+                        tier: tier as u8,
+                    })
             })
-            .fold(Vec::new(), |mut kept, stamp| {
-                if !kept.contains(&stamp) {
-                    kept.push(stamp);
-                }
-                kept
-            });
+            .collect();
         self.keepsakes.truncate(KEEPSAKE_LIMIT);
         for keepsake in &mut self.keepsakes {
             keepsake.palette = keepsake.palette.min(5);
         }
+        let owned = self.owned_trinkets();
+        self.wardrobe.sanitize(&owned);
         self.last_level = self.hearth().level;
     }
 
@@ -739,6 +756,8 @@ impl Journal {
         let new_species = self.stats.species_seen & species_bit == 0;
         self.stats.looks_seen |= look_bit;
         self.stats.species_seen |= species_bit;
+        self.pending_rewards
+            .push(RewardSource::Look { species, palette });
         if grant_xp {
             self.grant_xp(NEW_LOOK_XP);
             if new_species {
@@ -757,6 +776,7 @@ impl Journal {
         if duplicate {
             return;
         }
+        let before = self.keepsakes.len();
         self.keepsakes.insert(
             0,
             Keepsake {
@@ -770,17 +790,92 @@ impl Journal {
             },
         );
         self.keepsakes.truncate(KEEPSAKE_LIMIT);
+        if before < KEEPSAKE_LIMIT {
+            self.pending_rewards.push(RewardSource::Keepsake {
+                slot: self.keepsakes.len() as u8,
+            });
+        }
     }
 
     pub fn reach_generation(&mut self, generation: u32) {
         self.stats.generations = self.stats.generations.max(generation);
     }
 
-    /// Collect every badge, wish, and level earned since the last refresh.
+    /// Whether the task behind a reward source is complete.
+    pub fn source_completed(&self, source: RewardSource) -> bool {
+        match source {
+            RewardSource::Badge { badge, tier } => self.has_stamp(badge, tier),
+            RewardSource::Look { species, palette } => self.has_look(species, palette),
+            RewardSource::Keepsake { slot } => slot >= 1 && self.keepsakes.len() as u8 >= slot,
+            RewardSource::WishStage { threshold } => self.stats.wishes_done >= threshold,
+        }
+    }
+
+    pub fn owns_trinket(&self, id: TrinketId) -> bool {
+        source_for(id).is_some_and(|source| self.source_completed(source))
+    }
+
+    pub fn owned_trinkets(&self) -> Vec<TrinketId> {
+        rewards()
+            .iter()
+            .filter(|slot| self.source_completed(slot.source))
+            .map(|slot| slot.item)
+            .collect()
+    }
+
+    pub fn owned_count(&self) -> usize {
+        rewards()
+            .iter()
+            .filter(|slot| self.source_completed(slot.source))
+            .count()
+    }
+
+    pub fn is_trinket_unseen(&self, id: TrinketId) -> bool {
+        self.owns_trinket(id) && !self.wardrobe.is_seen(id)
+    }
+
+    pub fn has_unseen_trinkets(&self) -> bool {
+        rewards()
+            .iter()
+            .any(|slot| self.source_completed(slot.source) && !self.wardrobe.is_seen(slot.item))
+    }
+
+    pub fn unseen_trinkets(&self) -> Vec<TrinketId> {
+        let mut unseen: Vec<TrinketId> = rewards()
+            .iter()
+            .filter(|slot| self.source_completed(slot.source) && !self.wardrobe.is_seen(slot.item))
+            .map(|slot| slot.item)
+            .collect();
+        unseen.sort_by_key(|id| id.catalog_index());
+        unseen
+    }
+
+    /// Mark an owned trinket as visited by the Closet highlight.
+    pub fn mark_trinket_seen(&mut self, id: TrinketId) -> bool {
+        self.owns_trinket(id) && self.wardrobe.mark_seen(id)
+    }
+
+    /// Equip/unequip an owned trinket. Returns false if it is still locked.
+    pub fn toggle_trinket(&mut self, id: TrinketId) -> bool {
+        if !self.owns_trinket(id) {
+            return false;
+        }
+        let slot = id.def().slot;
+        let next = if self.wardrobe.is_equipped(id) {
+            None
+        } else {
+            Some(id)
+        };
+        self.wardrobe.set_equipped(slot, next);
+        true
+    }
+
+    /// Collect every badge, wish, trinket, and level earned since the last refresh.
     pub fn refresh(&mut self) -> Vec<JournalEvent> {
         let mut events = Vec::new();
         self.unlock_badges(&mut events);
         self.finish_wishes(&mut events);
+        self.emit_pending_rewards(&mut events);
         let level = self.hearth().level;
         if level > self.last_level {
             events.push(JournalEvent::LevelUp { level });
@@ -789,20 +884,47 @@ impl Journal {
         events
     }
 
+    fn emit_pending_rewards(&mut self, events: &mut Vec<JournalEvent>) {
+        let mut pending = std::mem::take(&mut self.pending_rewards);
+        pending.sort_by_key(|source| source_order(*source));
+        pending.dedup();
+        for source in pending {
+            if !self.source_completed(source) {
+                continue;
+            }
+            let Some(item) = item_for(source) else {
+                continue;
+            };
+            let slot = item.def().slot;
+            let auto_equipped = self.wardrobe.equipped_in(slot).is_none();
+            if auto_equipped {
+                self.wardrobe.set_equipped(slot, Some(item));
+            }
+            events.push(JournalEvent::TrinketUnlocked {
+                id: item,
+                source,
+                auto_equipped,
+            });
+        }
+    }
+
     fn unlock_badges(&mut self, events: &mut Vec<JournalEvent>) {
         let mut newly = Vec::new();
         for def in BADGES {
             let value = self.metric(def.metric);
-            let earned = usize::from(self.earned_tiers(def.id));
-            for (tier, &target) in def.targets.iter().enumerate().skip(earned) {
-                if value < target {
-                    break;
+            for (tier, &target) in def.targets.iter().enumerate() {
+                let tier = tier as u8;
+                if !self.has_stamp(def.id, tier) && value >= target {
+                    newly.push((def, tier));
                 }
-                newly.push((def, tier as u8));
             }
         }
         for (def, tier) in newly {
             self.unlocked.push(Stamp {
+                badge: def.id,
+                tier,
+            });
+            self.pending_rewards.push(RewardSource::Badge {
                 badge: def.id,
                 tier,
             });
@@ -813,6 +935,13 @@ impl Journal {
             let xp = BADGE_XP_BASE + u64::from(tier) * BADGE_XP_PER_TIER;
             self.grant_xp(xp);
         }
+        self.unlocked.sort_by_key(|stamp| {
+            let order = BADGES
+                .iter()
+                .position(|def| def.id == stamp.badge)
+                .unwrap_or(usize::MAX);
+            (order, stamp.tier)
+        });
     }
 
     fn finish_wishes(&mut self, events: &mut Vec<JournalEvent>) {
@@ -827,7 +956,15 @@ impl Journal {
                 kind: wish.kind,
                 xp: def.xp,
             });
-            self.stats.wishes_done = self.stats.wishes_done.saturating_add(1);
+            let before = self.stats.wishes_done;
+            let after = before.saturating_add(1);
+            self.stats.wishes_done = after;
+            for threshold in WISH_REWARD_STAGES {
+                if before < threshold && threshold <= after {
+                    self.pending_rewards
+                        .push(RewardSource::WishStage { threshold });
+                }
+            }
             self.grant_xp(def.xp);
             let kind = self.next_wish_kind(slot);
             self.wishes[slot] = Wish {
@@ -1207,23 +1344,6 @@ mod tests {
     }
 
     #[test]
-    fn legacy_adoption_seeds_collections_without_announcements() {
-        let mut game = adult_game();
-        game.stage = Stage::Elder;
-        game.care_mistakes = 0;
-        let journal = Journal::adopted(&game);
-
-        assert_eq!(journal.stats.generations, 2);
-        assert_eq!(journal.stats.hatches, 1);
-        assert_eq!(journal.stats.elders_raised, 1);
-        assert!(journal.has_look(Species::Spark, game.palette()));
-        assert!(journal.has_stamp("hatches", 0));
-        assert!(journal.has_stamp("elders", 0));
-        assert_eq!(journal.wish_views()[0].progress, 0);
-        assert!(journal.xp > 0, "seeded tiers grant their Hearth XP");
-    }
-
-    #[test]
     fn generation_progress_only_moves_forward() {
         let mut journal = Journal::new();
         journal.reach_generation(4);
@@ -1247,6 +1367,297 @@ mod tests {
         assert_eq!(hearth.title, "Gentle Sitter");
         assert_eq!(hearth.xp_into, 0);
         assert_eq!(hearth.xp_span, 200);
+    }
+
+    fn trinket_events(events: &[JournalEvent]) -> Vec<(TrinketId, RewardSource, bool)> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                JournalEvent::TrinketUnlocked {
+                    id,
+                    source,
+                    auto_equipped,
+                } => Some((*id, *source, *auto_equipped)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn fixed_task_rewards_are_awarded_for_badges_wishes_guide_and_album() {
+        let mut journal = Journal::new();
+        journal.record_care(Action::Meal);
+        let events = journal.refresh();
+        let badge_source = RewardSource::Badge {
+            badge: "meals",
+            tier: 0,
+        };
+        assert_eq!(
+            trinket_events(&events),
+            vec![(TrinketId::StarCap, badge_source, true)]
+        );
+        assert_eq!(
+            journal
+                .wardrobe
+                .equipped_in(crate::game::wardrobe::TrinketSlot::Head),
+            Some(TrinketId::StarCap)
+        );
+
+        journal.record_care(Action::Meal);
+        journal.record_care(Action::Meal);
+        let events = journal.refresh();
+        assert!(events.iter().any(|event| matches!(
+            event,
+            JournalEvent::WishCompleted {
+                kind: WishKind::ShareMeals,
+                ..
+            }
+        )));
+        let wish_source = RewardSource::WishStage { threshold: 1 };
+        let wish_item = item_for(wish_source).expect("wish reward");
+        assert_eq!(
+            trinket_events(&events),
+            vec![(wish_item, wish_source, true)]
+        );
+        assert_eq!(journal.owned_count(), 2);
+        assert_eq!(
+            journal
+                .wardrobe
+                .equipped_in(crate::game::wardrobe::TrinketSlot::Outfit),
+            Some(wish_item)
+        );
+        assert!(
+            journal.refresh().is_empty(),
+            "fixed rewards never double-grant"
+        );
+
+        let mut guide = Journal::new();
+        let adult = adult_game();
+        guide.record_event(&Event::Evolved(Stage::Adult), &adult);
+        let events = guide.refresh();
+        let unlocks = trinket_events(&events);
+        assert_eq!(guide.owned_count(), 4, "three badge tiers plus one look");
+        assert_eq!(unlocks.len(), 4);
+        let look_source = RewardSource::Look {
+            species: Species::Spark,
+            palette: adult.palette(),
+        };
+        assert!(unlocks.iter().any(|(id, source, _)| {
+            *source == look_source && Some(*id) == item_for(look_source)
+        }));
+        assert!(
+            unlocks
+                .iter()
+                .take(3)
+                .all(|(_, source, _)| matches!(source, RewardSource::Badge { .. }))
+        );
+
+        let mut album = Journal::new();
+        let mut gone = adult_game();
+        gone.alive = false;
+        gone.death = Some(DeathCause::OldAge);
+        album.record_event(&Event::Died(DeathCause::OldAge), &gone);
+        let events = album.refresh();
+        let unlocks = trinket_events(&events);
+        let album_source = RewardSource::Keepsake { slot: 1 };
+        assert_eq!(unlocks.len(), 2);
+        assert!(unlocks.iter().any(|(id, source, _)| {
+            *source == album_source && Some(*id) == item_for(album_source)
+        }));
+        assert!(matches!(unlocks[0].1, RewardSource::Badge { .. }));
+    }
+
+    #[test]
+    fn multiple_tiers_in_one_refresh_all_grant_in_canonical_order() {
+        let mut journal = Journal::new();
+        journal.stats.meals = 100;
+        let events = journal.refresh();
+        let unlocks = trinket_events(&events);
+        // Three meal badge tiers plus the 1-wish stage also completed.
+        assert_eq!(unlocks.len(), 4);
+        let badge_unlocks: Vec<(TrinketId, RewardSource, bool)> = unlocks
+            .iter()
+            .copied()
+            .filter(|(_, source, _)| matches!(source, RewardSource::Badge { .. }))
+            .collect();
+        assert_eq!(badge_unlocks.len(), 3);
+        for (index, tier) in (0..3u8).enumerate() {
+            let source = RewardSource::Badge {
+                badge: "meals",
+                tier,
+            };
+            let item = item_for(source).expect("badge reward");
+            assert_eq!(badge_unlocks[index].0, item);
+            assert_eq!(badge_unlocks[index].1, source);
+        }
+        let wish_source = RewardSource::WishStage { threshold: 1 };
+        assert!(unlocks.iter().any(|(id, source, _)| {
+            *source == wish_source && Some(*id) == item_for(wish_source)
+        }));
+        assert_eq!(journal.owned_count(), 4);
+        assert_eq!(
+            journal
+                .wardrobe
+                .equipped
+                .iter()
+                .filter(|id| id.is_some())
+                .count(),
+            3
+        );
+        assert!(journal.refresh().is_empty());
+    }
+
+    #[test]
+    fn reward_items_do_not_depend_on_completion_order() {
+        let mut first = Journal::new();
+        first.record_care(Action::Meal);
+        first.refresh();
+        first.record_care(Action::Treat);
+        first.refresh();
+
+        let mut second = Journal::new();
+        second.record_care(Action::Treat);
+        second.refresh();
+        second.record_care(Action::Meal);
+        second.refresh();
+
+        let mut a = first.owned_trinkets();
+        let mut b = second.owned_trinkets();
+        a.sort_by_key(|id| id.catalog_index());
+        b.sort_by_key(|id| id.catalog_index());
+        assert_eq!(a, b);
+        for item in &a {
+            let source = source_for(*item).expect("every item has a task");
+            assert_eq!(
+                first.source_completed(source),
+                second.source_completed(source)
+            );
+        }
+    }
+
+    #[test]
+    fn wish_rewards_only_arrive_at_their_completion_stages() {
+        assert_eq!(wish_reward_stages(0), 0);
+        assert_eq!(wish_reward_stages(1), 1);
+        assert_eq!(wish_reward_stages(4), 1);
+        assert_eq!(wish_reward_stages(5), 2);
+        assert_eq!(wish_reward_stages(14), 2);
+        assert_eq!(wish_reward_stages(15), 3);
+        assert_eq!(wish_reward_stages(30), 4);
+        assert_eq!(wish_reward_stages(60), 5);
+        assert_eq!(wish_reward_stages(100), 6);
+        assert_eq!(wish_reward_stages(500), 6);
+        assert_eq!(next_wish_reward_stage(0), Some(1));
+        assert_eq!(next_wish_reward_stage(1), Some(5));
+        assert_eq!(next_wish_reward_stage(60), Some(100));
+        assert_eq!(next_wish_reward_stage(100), None);
+
+        let mut journal = Journal::new();
+        journal.record_care(Action::Meal);
+        journal.record_care(Action::Meal);
+        journal.record_care(Action::Meal);
+        journal.refresh();
+        assert_eq!(journal.stats.wishes_done, 1);
+        let first_stage = RewardSource::WishStage { threshold: 1 };
+        assert!(journal.owns_trinket(item_for(first_stage).unwrap()));
+
+        for _ in 0..3 {
+            journal.wishes[0] = Wish {
+                kind: WishKind::ShareMeals,
+                baseline: 0,
+            };
+            journal.record_care(Action::Meal);
+            journal.record_care(Action::Meal);
+            journal.record_care(Action::Meal);
+            let events = journal.refresh();
+            assert!(
+                trinket_events(&events).is_empty(),
+                "wishes below the next threshold grant no trinket"
+            );
+        }
+        assert_eq!(journal.stats.wishes_done, 4);
+        let before = journal.owned_count();
+
+        journal.wishes[0] = Wish {
+            kind: WishKind::ShareMeals,
+            baseline: 0,
+        };
+        journal.record_care(Action::Meal);
+        journal.record_care(Action::Meal);
+        journal.record_care(Action::Meal);
+        let events = journal.refresh();
+        assert_eq!(journal.stats.wishes_done, 5);
+        let stage = RewardSource::WishStage { threshold: 5 };
+        assert_eq!(
+            trinket_events(&events),
+            vec![(item_for(stage).unwrap(), stage, true)]
+        );
+        assert_eq!(journal.owned_count(), before + 1);
+    }
+
+    #[test]
+    fn album_rewards_stop_at_the_twelfth_keepsake() {
+        let mut journal = Journal::new();
+        for generation in 1..=15 {
+            let mut gone = adult_game();
+            gone.name = format!("Pal{generation}");
+            gone.generation = generation;
+            gone.alive = false;
+            gone.death = Some(DeathCause::OldAge);
+            journal.record_event(&Event::Died(DeathCause::OldAge), &gone);
+        }
+        let events = journal.refresh();
+        let album_slots: Vec<u8> = trinket_events(&events)
+            .into_iter()
+            .filter_map(|(_, source, _)| match source {
+                RewardSource::Keepsake { slot } => Some(slot),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(album_slots, (1..=12).collect::<Vec<u8>>());
+        assert_eq!(journal.keepsakes.len(), KEEPSAKE_LIMIT);
+
+        let mut extra = adult_game();
+        extra.name = "Pal16".to_string();
+        extra.generation = 16;
+        extra.alive = false;
+        extra.death = Some(DeathCause::OldAge);
+        journal.record_event(&Event::Died(DeathCause::OldAge), &extra);
+        let events = journal.refresh();
+        assert!(trinket_events(&events).is_empty());
+    }
+
+    #[test]
+    fn all_96_catalog_items_are_owned_once_every_source_is_complete() {
+        let source_count = crate::game::rewards::rewards().len();
+        let mut journal = Journal::new();
+        journal.unlocked = BADGES
+            .iter()
+            .flat_map(|def| {
+                (0..def.targets.len()).map(|tier| Stamp {
+                    badge: def.id,
+                    tier: tier as u8,
+                })
+            })
+            .collect();
+        journal.stats.looks_seen = (1 << GUIDE_LOOKS) - 1;
+        journal.stats.species_seen = 0b111;
+        journal.keepsakes = (0..KEEPSAKE_LIMIT)
+            .map(|index| Keepsake {
+                name: format!("Pal{index}"),
+                generation: index as u32 + 1,
+                species: Species::Dewdrop,
+                stage: Stage::Child,
+                palette: 0,
+                age_secs: 10,
+                death: DeathCause::OldAge,
+            })
+            .collect();
+        journal.stats.wishes_done = *WISH_REWARD_STAGES.last().unwrap();
+        assert_eq!(journal.owned_count(), source_count);
+        let events = journal.refresh();
+        assert!(trinket_events(&events).is_empty());
+        assert_eq!(journal.owned_count(), source_count);
     }
 
     #[test]

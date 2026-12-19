@@ -1,6 +1,8 @@
 pub(crate) mod balance;
 pub mod journal;
 mod minigame;
+pub mod rewards;
+pub mod wardrobe;
 
 pub use journal::{Journal, JournalEvent, JournalStats};
 pub use minigame::{
@@ -66,7 +68,7 @@ impl Stage {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Species {
     None,
     Dewdrop,

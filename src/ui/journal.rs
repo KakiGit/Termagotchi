@@ -5,12 +5,15 @@
 use crossterm::style::Color as C;
 
 use super::skin::{self, JournalPalette};
-use super::{Canvas, clipped, draw_panel, frame, theme};
+use super::{Canvas, clipped, draw_panel, frame, scene, theme, trinkets};
 use crate::app::{App, JournalTab};
 use crate::game::journal::{
-    BADGES, BadgeCategory, GUIDE_LOOKS, KEEPSAKE_LIMIT, WISH_SLOTS, look_slot, palette_name,
+    BADGES, BadgeCategory, GUIDE_LOOKS, KEEPSAKE_LIMIT, WISH_SLOTS, look_slot,
+    next_wish_reward_stage, palette_name,
 };
-use crate::game::{Species, format_age};
+use crate::game::rewards::{RewardSource, item_for, source_for};
+use crate::game::wardrobe::{TRINKET_COUNT, TrinketId, TrinketSlot, catalog, grouped_trinkets};
+use crate::game::{Species, Stage, format_age};
 
 const ROW_SELECTED: C = theme::rgb(0xFFF0CC);
 const EMPTY_STAR: C = theme::rgb(0xE2D5E8);
@@ -18,7 +21,12 @@ const EMPTY_STAR_SELECTED: C = theme::rgb(0xD8C4A4);
 const TRACK_EMPTY: C = theme::rgb(0xE9DEEB);
 const GUIDE_LOCKED_BG: C = theme::rgb(0xF1E7F3);
 const ROSE_EDGE: C = theme::rgb(0xF0B7C8);
-const TAB_LABELS: [&str; 4] = ["Badges", "Guide", "Album", "Wishes"];
+const CLOSET_SOFT: C = theme::rgb(0xD9EEFF);
+const CLOSET_INK: C = theme::rgb(0x3679AA);
+const CLOSET_BRIGHT: C = theme::rgb(0x9BD4FF);
+const CLOSET_LOCKED_BG: C = theme::rgb(0xECF2F8);
+const NEW_DOT: C = theme::rgb(0xFF4D5E);
+const TAB_LABELS: [&str; 5] = ["Badges", "Guide", "Album", "Wishes", "Closet"];
 
 #[derive(Debug, Clone, Copy)]
 struct Area {
@@ -61,6 +69,7 @@ fn tab_palette(tab: JournalTab) -> (C, C) {
         JournalTab::Guide => (theme::MINT_SOFT, theme::MINT_INK),
         JournalTab::Album => (theme::ROSE_SOFT, theme::ROSE_INK),
         JournalTab::Wishes => (theme::LAVENDER_SOFT, theme::LAVENDER_INK),
+        JournalTab::Closet => (CLOSET_SOFT, CLOSET_INK),
     }
 }
 
@@ -70,7 +79,32 @@ fn tab_bright(tab: JournalTab) -> C {
         JournalTab::Guide => theme::MINT,
         JournalTab::Album => theme::ROSE,
         JournalTab::Wishes => theme::LAVENDER,
+        JournalTab::Closet => CLOSET_BRIGHT,
     }
+}
+
+fn slot_palette(slot: TrinketSlot) -> (C, C) {
+    match slot {
+        TrinketSlot::Head => (theme::ROSE_SOFT, theme::ROSE_INK),
+        TrinketSlot::Outfit => (theme::MINT_SOFT, theme::MINT_INK),
+        TrinketSlot::Accessory => (theme::LAVENDER_SOFT, theme::LAVENDER_INK),
+    }
+}
+
+fn slot_heading(slot: TrinketSlot) -> &'static str {
+    match slot {
+        TrinketSlot::Head => "HEADWEAR",
+        TrinketSlot::Outfit => "OUTFITS",
+        TrinketSlot::Accessory => "ACCESSORIES",
+    }
+}
+
+fn has_new_dot(tab: JournalTab, app: &App) -> bool {
+    tab == JournalTab::Closet && app.journal.has_unseen_trinkets()
+}
+
+fn paint_new_dot(canvas: &mut Canvas, x: i32, y: i32, bg: C) {
+    canvas.paint(x, y, '●', NEW_DOT, bg, true);
 }
 
 fn species_palette(species: Species) -> (C, C) {
@@ -145,11 +179,25 @@ pub(crate) fn draw_shell_tabs(
     for (index, label) in TAB_LABELS.iter().enumerate() {
         let tab = JournalTab::ORDER[index];
         let slot = theme::pill_width(label);
-        if tab == app.journal_view.tab {
+        let active = tab == app.journal_view.tab;
+        if active {
             let (bg, fg) = tab_palette(tab);
             theme::draw_pill(canvas, cursor, y, label, bg, fg, parent_bg, true);
         } else {
             canvas.center_on(cursor, slot, y, label, muted, parent_bg, false);
+        }
+        if has_new_dot(tab, app) {
+            let label_len = label.chars().count() as i32;
+            if active {
+                paint_new_dot(canvas, cursor + slot - 2, y, tab_palette(tab).0);
+            } else {
+                paint_new_dot(
+                    canvas,
+                    cursor + (slot - label_len) / 2 + label_len,
+                    y,
+                    parent_bg,
+                );
+            }
         }
         cursor += slot + 2;
     }
@@ -173,7 +221,7 @@ fn draw_journal_integrated(
         palette.bg,
     );
     let hearth = app.journal.hearth();
-    let count_parts: [(String, C, bool); 5] = [
+    let count_parts: [(String, C, bool); 7] = [
         ("★".to_string(), palette.accent, true),
         (
             format!(
@@ -191,8 +239,14 @@ fn draw_journal_integrated(
             false,
         ),
         (
-            format!("♡ {}/{}", app.journal.keepsakes.len(), KEEPSAKE_LIMIT),
+            format!("♡ {}/{}   ", app.journal.keepsakes.len(), KEEPSAKE_LIMIT),
             theme::ROSE,
+            false,
+        ),
+        ("♢".to_string(), CLOSET_BRIGHT, true),
+        (
+            format!(" {}/{}", app.journal.owned_count(), TRINKET_COUNT),
+            theme::CREAM,
             false,
         ),
     ];
@@ -285,6 +339,10 @@ fn draw_journal_integrated(
             draw_wish_list(canvas, app, left.inner());
             draw_wish_page(canvas, app, right.inner());
         }
+        JournalTab::Closet => {
+            draw_closet_list(canvas, app, left.inner());
+            draw_closet_page(canvas, app, right.inner());
+        }
     }
 }
 
@@ -339,7 +397,7 @@ fn draw_compact_header(canvas: &mut Canvas, app: &App) {
         .map(|label| label.chars().count() as i32)
         .sum::<i32>()
         + 2 * (TAB_LABELS.len() as i32 - 1);
-    let mut x = (w - 2 - total).max(14);
+    let mut x = (w - 2 - total).max(12);
     for (index, label) in TAB_LABELS.iter().enumerate() {
         let tab = JournalTab::ORDER[index];
         let active = tab == app.journal_view.tab;
@@ -349,7 +407,11 @@ fn draw_compact_header(canvas: &mut Canvas, app: &App) {
             theme::CREAM_MUTED
         };
         canvas.text_on(x, 0, label, fg, theme::TWILIGHT, active);
-        x += label.chars().count() as i32 + 2;
+        let label_len = label.chars().count() as i32;
+        if has_new_dot(tab, app) {
+            paint_new_dot(canvas, x + label_len, 0, theme::TWILIGHT);
+        }
+        x += label_len + 2;
     }
 
     let hearth = app.journal.hearth();
@@ -379,30 +441,57 @@ fn draw_full_header(canvas: &mut Canvas, app: &App, palette: JournalPalette) {
     canvas.text_on(2, 0, "✦", palette.accent, palette.bg, true);
     canvas.text_on(4, 0, "POCKET JOURNAL", theme::CREAM, palette.bg, true);
 
-    let widths: Vec<i32> = TAB_LABELS
-        .iter()
-        .map(|label| theme::pill_width(label))
-        .collect();
-    let total = widths.iter().sum::<i32>() + 2 * (widths.len() as i32 - 1);
-    let mut x = (w - 2 - total).max(24);
-    for (index, label) in TAB_LABELS.iter().enumerate() {
-        let tab = JournalTab::ORDER[index];
-        let (bg, fg) = if tab == app.journal_view.tab {
-            tab_palette(tab)
-        } else {
-            (palette.soft, theme::CREAM_MUTED)
-        };
-        theme::draw_pill(
-            canvas,
-            x,
-            0,
-            label,
-            bg,
-            fg,
-            palette.bg,
-            tab == app.journal_view.tab,
-        );
-        x += widths[index] + 2;
+    if w >= 80 {
+        let widths: Vec<i32> = TAB_LABELS
+            .iter()
+            .map(|label| theme::pill_width(label))
+            .collect();
+        let total = widths.iter().sum::<i32>() + 2 * (widths.len() as i32 - 1);
+        let mut x = (w - 2 - total).max(24);
+        for (index, label) in TAB_LABELS.iter().enumerate() {
+            let tab = JournalTab::ORDER[index];
+            let (bg, fg) = if tab == app.journal_view.tab {
+                tab_palette(tab)
+            } else {
+                (palette.soft, theme::CREAM_MUTED)
+            };
+            theme::draw_pill(
+                canvas,
+                x,
+                0,
+                label,
+                bg,
+                fg,
+                palette.bg,
+                tab == app.journal_view.tab,
+            );
+            if has_new_dot(tab, app) {
+                paint_new_dot(canvas, x + widths[index] - 2, 0, bg);
+            }
+            x += widths[index] + 2;
+        }
+    } else {
+        let total = TAB_LABELS
+            .iter()
+            .map(|label| label.chars().count() as i32)
+            .sum::<i32>()
+            + 2 * (TAB_LABELS.len() as i32 - 1);
+        let mut x = (w - 2 - total).max(24);
+        for (index, label) in TAB_LABELS.iter().enumerate() {
+            let tab = JournalTab::ORDER[index];
+            let active = tab == app.journal_view.tab;
+            let fg = if active {
+                tab_bright(tab)
+            } else {
+                theme::CREAM_MUTED
+            };
+            canvas.text_on(x, 0, label, fg, palette.bg, active);
+            let label_len = label.chars().count() as i32;
+            if has_new_dot(tab, app) {
+                paint_new_dot(canvas, x + label_len, 0, palette.bg);
+            }
+            x += label_len + 2;
+        }
     }
     theme::draw_ornament_rule(
         canvas,
@@ -415,7 +504,7 @@ fn draw_full_header(canvas: &mut Canvas, app: &App, palette: JournalPalette) {
     );
 
     let hearth = app.journal.hearth();
-    let count_parts: [(String, C, bool); 5] = [
+    let count_parts: [(String, C, bool); 7] = [
         ("★".to_string(), palette.accent, true),
         (
             format!(
@@ -433,8 +522,14 @@ fn draw_full_header(canvas: &mut Canvas, app: &App, palette: JournalPalette) {
             false,
         ),
         (
-            format!("♡ {}/{}", app.journal.keepsakes.len(), KEEPSAKE_LIMIT),
+            format!("♡ {}/{}   ", app.journal.keepsakes.len(), KEEPSAKE_LIMIT),
             theme::ROSE,
+            false,
+        ),
+        ("♢".to_string(), CLOSET_BRIGHT, true),
+        (
+            format!(" {}/{}", app.journal.owned_count(), TRINKET_COUNT),
+            theme::CREAM,
             false,
         ),
     ];
@@ -493,7 +588,7 @@ fn draw_footer_on(canvas: &mut Canvas, y: i32, palette: JournalPalette) {
     let items = [
         ("↑↓", "Select"),
         ("←→", "Tabs"),
-        ("1-4", "Jump"),
+        ("1-5", "Jump"),
         ("Esc", "Close"),
     ];
     let widths: Vec<i32> = items
@@ -638,6 +733,10 @@ fn draw_full(canvas: &mut Canvas, app: &App, palette: JournalPalette, decorated:
         JournalTab::Wishes => {
             draw_wish_list(canvas, app, left.inner());
             draw_wish_page(canvas, app, right.inner());
+        }
+        JournalTab::Closet => {
+            draw_closet_list(canvas, app, left.inner());
+            draw_closet_page(canvas, app, right.inner());
         }
     }
     draw_footer_on(canvas, h - 1, palette);
@@ -1160,12 +1259,198 @@ fn draw_page_rule(canvas: &mut Canvas, area: Area) {
     );
 }
 
+#[derive(Debug, Clone)]
+struct RewardPreview {
+    item: TrinketId,
+    text: String,
+}
+
+fn preview_for(source: RewardSource) -> Option<RewardPreview> {
+    let item = item_for(source)?;
+    let def = item.def();
+    Some(RewardPreview {
+        item,
+        text: format!("Next reward: {} {}", def.emblem, def.name),
+    })
+}
+
+fn wish_reward(app: &App) -> Option<RewardPreview> {
+    let threshold = next_wish_reward_stage(app.journal.stats.wishes_done)?;
+    let item = item_for(RewardSource::WishStage { threshold })?;
+    let def = item.def();
+    Some(RewardPreview {
+        item,
+        text: format!("Wish {threshold} reward: {} {}", def.emblem, def.name),
+    })
+}
+
+fn draw_reward_text(canvas: &mut Canvas, area: Area, y: i32, reward: Option<&RewardPreview>) {
+    let Some(reward) = reward else {
+        return;
+    };
+    let text = clipped(&reward.text, (area.w - 2).max(8) as usize);
+    canvas.center_on(area.x, area.w, y, &text, CLOSET_INK, theme::PAPER, true);
+}
+
+/// Draw a single trinket's overlay art as a three-row pixel-art card.
+pub(super) fn draw_reward_thumbnail(canvas: &mut Canvas, center_x: i32, y: i32, id: TrinketId) {
+    const TILE_ROWS: i32 = 3;
+    let def = id.def();
+    let (soft, ink) = slot_palette(def.slot);
+    let art = trinkets::art(id);
+    let art_w = art.width();
+    let pair_rows = (art.rows.len() as i32 + 1) / 2;
+    let tile_w = (art_w + 4).max(17);
+    let x = center_x - tile_w / 2;
+    canvas.fill_rect(x, y, tile_w, TILE_ROWS, ' ', theme::INK, soft);
+    canvas.paint(x + 1, y + 1, '✦', ink, soft, false);
+    canvas.paint(x + tile_w - 2, y + 1, '·', ink, soft, false);
+    let art_x = center_x - art_w / 2;
+    let art_y = y + (TILE_ROWS - pair_rows) / 2;
+    let finish = id.finish();
+    for (pair_index, pair) in art.rows.chunks(2).enumerate() {
+        let top_row: Vec<char> = pair[0].chars().collect();
+        let bottom_row: Vec<char> = pair
+            .get(1)
+            .map(|row| row.chars().collect())
+            .unwrap_or_default();
+        for col in 0..art_w as usize {
+            let top = top_row
+                .get(col)
+                .copied()
+                .and_then(|ch| trinkets::color(ch, finish))
+                .map(|color| color.color());
+            let bottom = bottom_row
+                .get(col)
+                .copied()
+                .and_then(|ch| trinkets::color(ch, finish))
+                .map(|color| color.color());
+            let cx = art_x + col as i32;
+            let cy = art_y + pair_index as i32;
+            match (top, bottom) {
+                (Some(top), Some(bottom)) => {
+                    canvas.paint(cx, cy, '▀', top, bottom, false);
+                }
+                (Some(top), None) => {
+                    canvas.paint(cx, cy, '▀', top, soft, false);
+                }
+                (None, Some(bottom)) => {
+                    canvas.paint(cx, cy, '▄', bottom, soft, false);
+                }
+                (None, None) => {}
+            }
+        }
+    }
+}
+
+struct RewardPlan {
+    reward: Option<RewardPreview>,
+    bar_y: i32,
+    preview_y: Option<i32>,
+    text_y: Option<i32>,
+    flavor_lines: usize,
+    replace_medallion: bool,
+    roomy: bool,
+    rule: bool,
+}
+
+impl RewardPlan {
+    fn new(area: Area, reward: Option<RewardPreview>) -> Self {
+        let roomy = area.h >= 16;
+        let has_reward = reward.is_some();
+        let (bar_y, preview_y, text_y, flavor_lines, replace_medallion) = if !roomy {
+            let bar_y = area.y + 10;
+            if has_reward {
+                (bar_y, Some(area.y + 1), Some(bar_y - 2), 0, true)
+            } else {
+                (bar_y, None, None, 0, false)
+            }
+        } else if area.h >= 18 {
+            let bar_y = area.y + area.h - 5;
+            (
+                bar_y,
+                has_reward.then_some(bar_y - 5),
+                has_reward.then_some(bar_y - 2),
+                2,
+                false,
+            )
+        } else if has_reward {
+            // 80x24: the preview and reward text need the bottom three rows,
+            // so the flavor takes the last two rows in place of the ornament rule.
+            (area.y + 12, Some(area.y + 8), Some(area.y + 11), 2, false)
+        } else {
+            let bar_y = area.y + area.h - 5;
+            (bar_y, None, None, 2, false)
+        };
+        let rule = roomy && !(area.h < 18 && has_reward);
+        Self {
+            reward,
+            bar_y,
+            preview_y,
+            text_y,
+            flavor_lines,
+            replace_medallion,
+            roomy,
+            rule,
+        }
+    }
+
+    fn draw_tight_preview(&self, canvas: &mut Canvas, center_x: i32, y: i32) {
+        if self.replace_medallion
+            && let Some(reward) = &self.reward
+        {
+            draw_reward_thumbnail(canvas, center_x, y, reward.item);
+        }
+    }
+
+    fn draw(&self, canvas: &mut Canvas, area: Area) {
+        let Some(reward) = &self.reward else {
+            return;
+        };
+        if !self.replace_medallion
+            && let Some(y) = self.preview_y
+        {
+            draw_reward_thumbnail(canvas, area.x + area.w / 2, y, reward.item);
+        }
+        if let Some(y) = self.text_y {
+            draw_reward_text(canvas, area, y, Some(reward));
+        }
+    }
+}
+
+fn compact_reward_or_rule(
+    canvas: &mut Canvas,
+    area: Area,
+    x: i32,
+    content_w: i32,
+    reward: Option<&RewardPreview>,
+) {
+    if let Some(reward) = reward {
+        canvas.text_on(
+            x,
+            area.y + 5,
+            &clipped(&reward.text, content_w.max(4) as usize),
+            CLOSET_INK,
+            theme::PAPER,
+            true,
+        );
+    } else {
+        compact_rule(canvas, area, area.y + 5);
+    }
+}
+
 fn draw_badge_page(canvas: &mut Canvas, app: &App, area: Area) {
     let index = app.journal_view.badge.min(BADGES.len() - 1);
     let def = &BADGES[index];
     let progress = app.journal.badge_progress(def);
     let (soft, ink) = badge_palette(def.category);
-    let roomy = area.h >= 16;
+    let reward = (!progress.complete)
+        .then_some(RewardSource::Badge {
+            badge: def.id,
+            tier: progress.earned,
+        })
+        .and_then(preview_for);
+    let plan = RewardPlan::new(area, reward);
     let content_w = (area.w - 8).max(8) as usize;
 
     let label = if progress.complete {
@@ -1180,23 +1465,32 @@ fn draw_badge_page(canvas: &mut Canvas, app: &App, area: Area) {
     };
     draw_page_pill(canvas, area, area.y, &label, soft, ink);
 
-    let med_y = area.y + if roomy { 2 } else { 1 };
-    draw_centered_medallion(
-        canvas,
-        area.x + area.w / 2,
-        med_y,
-        soft,
-        ink,
-        def.icon,
-        ink,
-        "·",
-    );
-    let name_y = med_y + 4;
+    let med_y = area.y + 1;
+    if plan.replace_medallion {
+        plan.draw_tight_preview(canvas, area.x + area.w / 2, med_y);
+    } else {
+        draw_centered_medallion(
+            canvas,
+            area.x + area.w / 2,
+            med_y,
+            soft,
+            ink,
+            def.icon,
+            ink,
+            "·",
+        );
+    }
+    let name_y = med_y + 3;
+    let name = if plan.replace_medallion {
+        format!("{} {}", def.icon, def.name)
+    } else {
+        def.name.to_string()
+    };
     canvas.center_on(
         area.x,
         area.w,
         name_y,
-        def.name,
+        &name,
         theme::INK,
         theme::PAPER,
         true,
@@ -1219,7 +1513,7 @@ fn draw_badge_page(canvas: &mut Canvas, app: &App, area: Area) {
         canvas.center_on(
             area.x,
             area.w,
-            name_y + 3 + line_index as i32,
+            name_y + 2 + line_index as i32,
             line,
             theme::INK,
             theme::PAPER,
@@ -1227,16 +1521,13 @@ fn draw_badge_page(canvas: &mut Canvas, app: &App, area: Area) {
         );
     }
 
-    let bar_y = if roomy {
-        area.y + area.h - 5
-    } else {
-        area.y + 10
-    };
+    let bar_y = plan.bar_y;
     let bar_fraction = if progress.complete {
         1.0
     } else {
         fraction(u64::from(progress.value), u64::from(progress.target))
     };
+    plan.draw(canvas, area);
     draw_centered_track(canvas, area, bar_y, 22, bar_fraction, ink);
     let hint = if progress.complete {
         "Every tier earned — beautifully done.".to_string()
@@ -1256,8 +1547,12 @@ fn draw_badge_page(canvas: &mut Canvas, app: &App, area: Area) {
         theme::PAPER,
         false,
     );
-    if roomy {
-        for (line_index, line) in wrap(def.flavor, content_w, 2).iter().enumerate() {
+    if plan.roomy {
+        for (line_index, line) in wrap(def.flavor, content_w, 2)
+            .iter()
+            .take(plan.flavor_lines)
+            .enumerate()
+        {
             canvas.center_on(
                 area.x,
                 area.w,
@@ -1268,6 +1563,8 @@ fn draw_badge_page(canvas: &mut Canvas, app: &App, area: Area) {
                 false,
             );
         }
+    }
+    if plan.rule {
         draw_page_rule(canvas, area);
     }
 }
@@ -1277,7 +1574,10 @@ fn draw_guide_page(canvas: &mut Canvas, app: &App, area: Area) {
     let (species, palette) = look_slot(index).expect("guide slot");
     let found = app.journal.has_look(species, palette);
     let (soft, ink) = species_palette(species);
-    let roomy = area.h >= 16;
+    let reward = (!found)
+        .then_some(RewardSource::Look { species, palette })
+        .and_then(preview_for);
+    let plan = RewardPlan::new(area, reward);
     let content_w = (area.w - 8).max(8) as usize;
 
     draw_page_pill(
@@ -1288,29 +1588,39 @@ fn draw_guide_page(canvas: &mut Canvas, app: &App, area: Area) {
         soft,
         ink,
     );
-    let med_y = area.y + if roomy { 2 } else { 1 };
+    let med_y = area.y + 1;
     let (med_bg, med_fg) = if found {
         (look_swatch(species, palette), theme::INK)
     } else {
         (GUIDE_LOCKED_BG, theme::INK_SOFT)
     };
-    draw_centered_medallion(
-        canvas,
-        area.x + area.w / 2,
-        med_y,
-        med_bg,
-        ink,
-        if found { "◆" } else { "?" },
-        med_fg,
-        if found { "✦" } else { "·" },
-    );
-    let name_y = med_y + 4;
+    let icon = if found { "◆" } else { "?" };
+    if plan.replace_medallion {
+        plan.draw_tight_preview(canvas, area.x + area.w / 2, med_y);
+    } else {
+        draw_centered_medallion(
+            canvas,
+            area.x + area.w / 2,
+            med_y,
+            med_bg,
+            ink,
+            icon,
+            med_fg,
+            if found { "✦" } else { "·" },
+        );
+    }
+    let name_y = med_y + 3;
     let label = look_label(species, palette);
+    let name = if plan.replace_medallion {
+        format!("{icon} {label}")
+    } else {
+        label
+    };
     canvas.center_on(
         area.x,
         area.w,
         name_y,
-        &label,
+        &name,
         theme::INK,
         theme::PAPER,
         true,
@@ -1343,7 +1653,7 @@ fn draw_guide_page(canvas: &mut Canvas, app: &App, area: Area) {
         canvas.center_on(
             area.x,
             area.w,
-            name_y + 3 + line_index as i32,
+            name_y + 2 + line_index as i32,
             line,
             theme::INK,
             theme::PAPER,
@@ -1351,11 +1661,8 @@ fn draw_guide_page(canvas: &mut Canvas, app: &App, area: Area) {
         );
     }
 
-    let bar_y = if roomy {
-        area.y + area.h - 5
-    } else {
-        area.y + 10
-    };
+    let bar_y = plan.bar_y;
+    plan.draw(canvas, area);
     draw_centered_track(
         canvas,
         area,
@@ -1377,13 +1684,17 @@ fn draw_guide_page(canvas: &mut Canvas, app: &App, area: Area) {
         theme::PAPER,
         false,
     );
-    if roomy {
+    if plan.roomy {
         let flavor = if found {
             "Every companion wears the meadow a little differently."
         } else {
             "Every companion rolls one of six meadow tints."
         };
-        for (line_index, line) in wrap(flavor, content_w, 2).iter().enumerate() {
+        for (line_index, line) in wrap(flavor, content_w, 2)
+            .iter()
+            .take(plan.flavor_lines)
+            .enumerate()
+        {
             canvas.center_on(
                 area.x,
                 area.w,
@@ -1394,6 +1705,8 @@ fn draw_guide_page(canvas: &mut Canvas, app: &App, area: Area) {
                 false,
             );
         }
+    }
+    if plan.rule {
         draw_page_rule(canvas, area);
     }
 }
@@ -1402,7 +1715,7 @@ fn draw_wish_page(canvas: &mut Canvas, app: &App, area: Area) {
     let index = app.journal_view.wish.min(WISH_SLOTS - 1);
     let view = app.journal.wish_views()[index];
     let def = view.kind.def();
-    let roomy = area.h >= 16;
+    let plan = RewardPlan::new(area, wish_reward(app));
     let content_w = (area.w - 8).max(8) as usize;
 
     draw_page_pill(
@@ -1416,23 +1729,32 @@ fn draw_wish_page(canvas: &mut Canvas, app: &App, area: Area) {
         theme::LAVENDER_SOFT,
         theme::LAVENDER_INK,
     );
-    let med_y = area.y + if roomy { 2 } else { 1 };
-    draw_centered_medallion(
-        canvas,
-        area.x + area.w / 2,
-        med_y,
-        theme::GOLD_SOFT,
-        theme::GOLD_INK,
-        "✧",
-        theme::GOLD_INK,
-        "·",
-    );
-    let name_y = med_y + 4;
+    let med_y = area.y + 1;
+    if plan.replace_medallion {
+        plan.draw_tight_preview(canvas, area.x + area.w / 2, med_y);
+    } else {
+        draw_centered_medallion(
+            canvas,
+            area.x + area.w / 2,
+            med_y,
+            theme::GOLD_SOFT,
+            theme::GOLD_INK,
+            "✧",
+            theme::GOLD_INK,
+            "·",
+        );
+    }
+    let name_y = med_y + 3;
+    let title = if plan.replace_medallion {
+        format!("✧ {}", def.title)
+    } else {
+        def.title.to_string()
+    };
     canvas.center_on(
         area.x,
         area.w,
         name_y,
-        def.title,
+        &title,
         theme::INK,
         theme::PAPER,
         true,
@@ -1450,7 +1772,7 @@ fn draw_wish_page(canvas: &mut Canvas, app: &App, area: Area) {
         canvas.center_on(
             area.x,
             area.w,
-            name_y + 3 + line_index as i32,
+            name_y + 2 + line_index as i32,
             line,
             theme::INK,
             theme::PAPER,
@@ -1458,11 +1780,8 @@ fn draw_wish_page(canvas: &mut Canvas, app: &App, area: Area) {
         );
     }
 
-    let bar_y = if roomy {
-        area.y + area.h - 5
-    } else {
-        area.y + 10
-    };
+    let bar_y = plan.bar_y;
+    plan.draw(canvas, area);
     draw_centered_track(
         canvas,
         area,
@@ -1485,9 +1804,10 @@ fn draw_wish_page(canvas: &mut Canvas, app: &App, area: Area) {
         theme::PAPER,
         false,
     );
-    if roomy {
+    if plan.roomy {
         for (line_index, line) in wrap("No timers, no streaks. Wishes wait for you.", content_w, 2)
             .iter()
+            .take(plan.flavor_lines)
             .enumerate()
         {
             canvas.center_on(
@@ -1500,6 +1820,8 @@ fn draw_wish_page(canvas: &mut Canvas, app: &App, area: Area) {
                 false,
             );
         }
+    }
+    if plan.rule {
         draw_page_rule(canvas, area);
     }
 }
@@ -1657,6 +1979,304 @@ fn draw_album_page(canvas: &mut Canvas, app: &App, area: Area) {
     }
 }
 
+// ── Trinket Closet ───────────────────────────────────────────────────────────
+
+fn trinket_action_line(app: &App, owned: bool, worn: bool) -> (String, C) {
+    if !owned {
+        return ("Locked".to_string(), theme::INK_SOFT);
+    }
+    if app.game.stage == Stage::Egg && worn {
+        return ("Worn · hatch to show it off".to_string(), CLOSET_INK);
+    }
+    if worn {
+        ("Worn now · Enter to take off".to_string(), CLOSET_INK)
+    } else {
+        ("Owned · Enter to wear".to_string(), theme::MINT_INK)
+    }
+}
+
+fn locked_requirement(id: TrinketId) -> String {
+    source_for(id)
+        .map(|source| source.requirement())
+        .unwrap_or_default()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_closet_info(
+    canvas: &mut Canvas,
+    app: &App,
+    area: Area,
+    def: &crate::game::wardrobe::TrinketDef,
+    owned: bool,
+    worn: bool,
+    y: i32,
+    room: usize,
+) {
+    let content_w = (area.w - 8).max(8) as usize;
+    let center = |canvas: &mut Canvas, row: i32, text: &str, color: C, bold: bool| {
+        canvas.center_on(area.x, area.w, row, text, color, theme::PAPER, bold);
+    };
+    if owned {
+        let (action, color) = trinket_action_line(app, true, worn);
+        let status = format!("{} · {action}", def.slot.label());
+        center(canvas, y, &status, color, false);
+        for (line_index, line) in wrap(def.flavor, content_w, 2).iter().take(room).enumerate() {
+            center(
+                canvas,
+                y + 1 + line_index as i32,
+                line,
+                theme::INK_SOFT,
+                false,
+            );
+        }
+        return;
+    }
+    let requirement = locked_requirement(def.id);
+    if room == 0 {
+        let text = clipped(
+            &format!("Locked · {requirement}"),
+            (area.w - 2).max(8) as usize,
+        );
+        center(canvas, y, &text, CLOSET_INK, true);
+    } else {
+        let status = format!("{} · Locked", def.slot.label());
+        center(canvas, y, &status, theme::INK_SOFT, false);
+        for (line_index, line) in wrap(&requirement, content_w, 2)
+            .iter()
+            .take(room)
+            .enumerate()
+        {
+            center(canvas, y + 1 + line_index as i32, line, CLOSET_INK, true);
+        }
+    }
+}
+
+fn draw_closet_list(canvas: &mut Canvas, app: &App, area: Area) {
+    let selected = app.journal_view.trinket.min(TRINKET_COUNT - 1);
+    let selected_id = catalog()[selected].id;
+    let mut rows = Vec::new();
+    let mut selected_pos = 0;
+    let mut current_slot = None;
+    for def in grouped_trinkets() {
+        if current_slot != Some(def.slot) {
+            current_slot = Some(def.slot);
+            rows.push(SideRow::Header {
+                label: slot_heading(def.slot),
+                ink: slot_palette(def.slot).1,
+            });
+        }
+        if def.id == selected_id {
+            selected_pos = rows.len();
+        }
+        rows.push(SideRow::Item(def.id.catalog_index()));
+    }
+    let content_x = area.x + 1;
+    let content_w = area.w - 2;
+    let journal = &app.journal;
+    draw_sidebar_rows(
+        canvas,
+        area,
+        &rows,
+        selected_pos,
+        |canvas, index, y, active| {
+            let def = &catalog()[index];
+            let owned = journal.owns_trinket(def.id);
+            let worn = journal.wardrobe.is_equipped(def.id);
+            let (soft, ink) = slot_palette(def.slot);
+            let bg = row_bg(active);
+            draw_row_highlight(canvas, content_x, y, content_w, active);
+            draw_cursor(canvas, content_x, y, active, bg);
+            let (chip_soft, chip_ink) = if owned {
+                (soft, ink)
+            } else {
+                (CLOSET_LOCKED_BG, theme::INK_SOFT)
+            };
+            draw_icon_chip(
+                canvas,
+                content_x + 1,
+                y,
+                def.emblem,
+                chip_soft,
+                chip_ink,
+                bg,
+            );
+            let (status, status_color) = if worn {
+                ("ON".to_string(), CLOSET_INK)
+            } else if owned {
+                ("✓".to_string(), theme::MINT_INK)
+            } else {
+                ("LOCK".to_string(), theme::INK_SOFT)
+            };
+            let unseen = journal.is_trinket_unseen(def.id);
+            let dot_room = i32::from(unseen) * 2;
+            let status_x = content_x + content_w - status.chars().count() as i32 - dot_room;
+            let name_room = (status_x - (content_x + 5) - 1).max(4) as usize;
+            canvas.text_on(
+                content_x + 5,
+                y,
+                &clipped(def.name, name_room),
+                if owned { theme::INK } else { theme::INK_SOFT },
+                bg,
+                active && owned,
+            );
+            canvas.text_on(status_x, y, &status, status_color, bg, worn);
+            if unseen {
+                paint_new_dot(canvas, content_x + content_w - 1, y, bg);
+            }
+        },
+    );
+}
+
+fn draw_closet_page(canvas: &mut Canvas, app: &App, area: Area) {
+    let index = app.journal_view.trinket.min(TRINKET_COUNT - 1);
+    let def = &catalog()[index];
+    let journal = &app.journal;
+    let owned = journal.owns_trinket(def.id);
+    let worn = journal.wardrobe.is_equipped(def.id);
+    let (soft, ink) = slot_palette(def.slot);
+
+    if area.h < 12 {
+        let (action, action_color) = trinket_action_line(app, owned, worn);
+        draw_page_pill(
+            canvas,
+            area,
+            area.y,
+            &format!(
+                "TRINKET CLOSET · {}/{}",
+                journal.owned_count(),
+                TRINKET_COUNT
+            ),
+            CLOSET_SOFT,
+            CLOSET_INK,
+        );
+        let med_y = area.y + 2;
+        draw_centered_medallion(
+            canvas,
+            area.x + area.w / 2,
+            med_y,
+            soft,
+            ink,
+            def.emblem,
+            ink,
+            "·",
+        );
+        canvas.center_on(
+            area.x,
+            area.w,
+            med_y + 4,
+            def.name,
+            theme::INK,
+            theme::PAPER,
+            true,
+        );
+        if owned {
+            canvas.center_on(
+                area.x,
+                area.w,
+                med_y + 5,
+                &format!("{} · {}", def.slot.label(), action),
+                action_color,
+                theme::PAPER,
+                false,
+            );
+            let flavor_y = med_y + 7;
+            let room = (area.y + area.h - flavor_y).max(0) as usize;
+            for (line_index, line) in wrap(def.flavor, (area.w - 8).max(8) as usize, 2)
+                .iter()
+                .take(room)
+                .enumerate()
+            {
+                canvas.center_on(
+                    area.x,
+                    area.w,
+                    flavor_y + line_index as i32,
+                    line,
+                    theme::INK_SOFT,
+                    theme::PAPER,
+                    false,
+                );
+            }
+        } else {
+            let requirement = locked_requirement(def.id);
+            let text = clipped(&requirement, (area.w - 4).max(8) as usize);
+            canvas.center_on(
+                area.x,
+                area.w,
+                med_y + 5,
+                &format!("{} · Locked", def.slot.label()),
+                theme::INK_SOFT,
+                theme::PAPER,
+                false,
+            );
+            canvas.center_on(
+                area.x,
+                area.w,
+                med_y + 6,
+                &text,
+                CLOSET_INK,
+                theme::PAPER,
+                true,
+            );
+        }
+        return;
+    }
+
+    let (preview_w, preview_h, has_pill) = if area.w >= 66 && area.h >= 36 {
+        (66, 32, true)
+    } else if area.w >= 45 && area.h >= 26 {
+        (43, 22, true)
+    } else if area.h >= 16 {
+        ((area.w - 2).clamp(21, 31), 12, true)
+    } else {
+        (
+            (area.w - 2).clamp(21, 31),
+            (area.h - 2).clamp(10, 12),
+            false,
+        )
+    };
+    let preview_y = area.y + i32::from(has_pill);
+    if has_pill {
+        draw_page_pill(
+            canvas,
+            area,
+            area.y,
+            &format!(
+                "TRINKET CLOSET · {}/{}",
+                journal.owned_count(),
+                TRINKET_COUNT
+            ),
+            CLOSET_SOFT,
+            CLOSET_INK,
+        );
+    }
+    let preview_x = area.x + (area.w - preview_w) / 2;
+    let preview_worn = app.closet_preview_trinkets();
+    scene::draw_pet_preview(
+        canvas,
+        preview_x,
+        preview_y,
+        preview_w,
+        preview_h,
+        &app.game,
+        &app.models,
+        &preview_worn,
+    );
+
+    let name_y = preview_y + preview_h;
+    canvas.center_on(
+        area.x,
+        area.w,
+        name_y,
+        def.name,
+        if owned { theme::INK } else { theme::INK_SOFT },
+        theme::PAPER,
+        true,
+    );
+    let info_y = name_y + 1;
+    let room = (area.y + area.h - (info_y + 1)).max(0) as usize;
+    draw_closet_info(canvas, app, area, def, owned, worn, info_y, room);
+}
+
 // ── Compact single-page cards (50 x 13 and similar) ──────────────────────────
 
 fn draw_compact(canvas: &mut Canvas, app: &App) {
@@ -1686,6 +2306,7 @@ fn draw_compact(canvas: &mut Canvas, app: &App) {
         JournalTab::Guide => compact_guide(canvas, app, area),
         JournalTab::Album => compact_album(canvas, app, area),
         JournalTab::Wishes => compact_wishes(canvas, app, area),
+        JournalTab::Closet => compact_closet(canvas, app, area),
     }
     draw_footer(canvas, h - 1);
 }
@@ -1841,7 +2462,13 @@ fn compact_badges(canvas: &mut Canvas, app: &App, area: Area) {
         theme::PAPER,
         false,
     );
-    compact_rule(canvas, area, area.y + 5);
+    let reward = (!progress.complete)
+        .then_some(RewardSource::Badge {
+            badge: def.id,
+            tier: progress.earned,
+        })
+        .and_then(preview_for);
+    compact_reward_or_rule(canvas, area, x, content_w, reward.as_ref());
     let prev = &BADGES[(index + BADGES.len() - 1) % BADGES.len()].name;
     let next = &BADGES[(index + 1) % BADGES.len()].name;
     compact_neighbors(canvas, area, area.y + 6, Some(prev), Some(next));
@@ -1946,7 +2573,10 @@ fn compact_guide(canvas: &mut Canvas, app: &App, area: Area) {
         theme::PAPER,
         false,
     );
-    compact_rule(canvas, area, area.y + 5);
+    let reward = (!found)
+        .then_some(RewardSource::Look { species, palette })
+        .and_then(preview_for);
+    compact_reward_or_rule(canvas, area, x, content_w, reward.as_ref());
     let prev = look_slot((index + GUIDE_LOOKS - 1) % GUIDE_LOOKS).expect("prev look");
     let next = look_slot((index + 1) % GUIDE_LOOKS).expect("next look");
     let prev_label = look_label(prev.0, prev.1);
@@ -2040,9 +2670,122 @@ fn compact_wishes(canvas: &mut Canvas, app: &App, area: Area) {
         theme::PAPER,
         false,
     );
-    compact_rule(canvas, area, area.y + 5);
+    let reward = wish_reward(app);
+    compact_reward_or_rule(canvas, area, x, content_w, reward.as_ref());
     let prev = views[(index + WISH_SLOTS - 1) % WISH_SLOTS].title;
     let next = views[(index + 1) % WISH_SLOTS].title;
+    compact_neighbors(canvas, area, area.y + 6, Some(prev), Some(next));
+}
+
+fn compact_closet(canvas: &mut Canvas, app: &App, area: Area) {
+    let index = app.journal_view.trinket.min(TRINKET_COUNT - 1);
+    let def = &catalog()[index];
+    let wardrobe = &app.journal.wardrobe;
+    let owned = app.journal.owns_trinket(def.id);
+    let worn = wardrobe.is_equipped(def.id);
+    let (soft, ink) = slot_palette(def.slot);
+    let owned_count = app.journal.owned_count();
+    compact_header_row(
+        canvas,
+        area,
+        &format!("TRINKET CLOSET · {owned_count}/{TRINKET_COUNT}"),
+        CLOSET_SOFT,
+        CLOSET_INK,
+        &format!("{:02}/{TRINKET_COUNT}", index + 1),
+    );
+
+    let y = area.y + 1;
+    let x = area.x + 2;
+    let content_w = area.w - 4;
+    let (chip_soft, chip_ink) = if owned {
+        (soft, ink)
+    } else {
+        (CLOSET_LOCKED_BG, theme::INK_SOFT)
+    };
+    theme::draw_pill(
+        canvas,
+        x,
+        y,
+        def.emblem,
+        chip_soft,
+        chip_ink,
+        theme::PAPER,
+        true,
+    );
+    let status = if worn {
+        "WORN".to_string()
+    } else if owned {
+        "OWNED".to_string()
+    } else {
+        "LOCKED".to_string()
+    };
+    let status_x = x + content_w - status.chars().count() as i32;
+    let name_room = (status_x - (x + 6) - 1).max(4) as usize;
+    canvas.text_on(
+        x + 6,
+        y,
+        &clipped(def.name, name_room),
+        if owned { theme::INK } else { theme::INK_SOFT },
+        theme::PAPER,
+        true,
+    );
+    canvas.text_on(
+        status_x,
+        y,
+        &status,
+        if owned { ink } else { theme::INK_SOFT },
+        theme::PAPER,
+        worn,
+    );
+
+    canvas.text_on(
+        x,
+        area.y + 2,
+        &clipped(
+            &format!("{} · {}", def.slot.label(), def.flavor),
+            content_w.max(4) as usize,
+        ),
+        theme::INK_SOFT,
+        theme::PAPER,
+        false,
+    );
+    let (action, action_color) = if owned {
+        trinket_action_line(app, true, worn)
+    } else {
+        (
+            format!("Locked · {}", locked_requirement(def.id)),
+            CLOSET_INK,
+        )
+    };
+    canvas.text_on(
+        x,
+        area.y + 3,
+        &clipped(&action, content_w.max(4) as usize),
+        action_color,
+        theme::PAPER,
+        false,
+    );
+    theme::draw_track_bar(
+        canvas,
+        x,
+        area.y + 4,
+        18,
+        fraction(owned_count as u64, TRINKET_COUNT as u64),
+        CLOSET_INK,
+        TRACK_EMPTY,
+        theme::PAPER,
+    );
+    canvas.text_on(
+        x + 20,
+        area.y + 4,
+        &format!("{owned_count}/{TRINKET_COUNT} owned"),
+        theme::INK,
+        theme::PAPER,
+        true,
+    );
+    compact_rule(canvas, area, area.y + 5);
+    let prev = catalog()[(index + TRINKET_COUNT - 1) % TRINKET_COUNT].name;
+    let next = catalog()[(index + 1) % TRINKET_COUNT].name;
     compact_neighbors(canvas, area, area.y + 6, Some(prev), Some(next));
 }
 

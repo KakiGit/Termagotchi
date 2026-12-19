@@ -76,6 +76,15 @@ fn sample_journal() -> Journal {
     journal.record_event(&Event::Died(DeathCause::OldAge), &memory);
     journal.reach_generation(3);
     let _ = journal.refresh();
+    let owned = journal.owned_trinkets();
+    journal.mark_trinket_seen(owned[0]);
+    let second_head = owned.iter().copied().find(|id| {
+        id.def().slot == crate::game::wardrobe::TrinketSlot::Head
+            && !journal.wardrobe.is_equipped(*id)
+    });
+    if let Some(id) = second_head {
+        journal.toggle_trinket(id);
+    }
     journal
 }
 
@@ -95,29 +104,7 @@ fn backup_text(store: &Store) -> String {
 }
 
 fn reseal(body: String) -> String {
-    format!("TERMAGOTCHI 3 {:016x}\n{body}", checksum(body.as_bytes()))
-}
-
-fn body_without_journal(game: &Game, saved_at: u64) -> String {
-    let text = encode(game, &Journal::new(), saved_at);
-    let (_, body) = text.split_once('\n').expect("header");
-    body.lines()
-        .filter(|line| !line.starts_with("j_"))
-        .map(|line| format!("{line}\n"))
-        .collect()
-}
-
-fn v2_save(game: &Game, saved_at: u64) -> String {
-    let body = body_without_journal(game, saved_at);
-    format!("TERMAGOTCHI 2 {:016x}\n{body}", checksum(body.as_bytes()))
-}
-
-fn legacy_v1(game: &Game, saved_at: u64) -> String {
-    let legacy_body = format!("{}depot=ignored\n", body_without_journal(game, saved_at));
-    format!(
-        "HATCHWICK 1 {:016x}\n{legacy_body}",
-        checksum(legacy_body.as_bytes())
-    )
+    format!("TERMAGOTCHI 5 {:016x}\n{body}", checksum(body.as_bytes()))
 }
 
 #[test]
@@ -142,7 +129,7 @@ fn save_round_trip_keeps_every_field() {
     assert!(
         fs::read_to_string(store.path())
             .expect("read save")
-            .starts_with("TERMAGOTCHI 3 ")
+            .starts_with("TERMAGOTCHI 5 ")
     );
 }
 
@@ -246,21 +233,19 @@ fn tampering_is_caught_by_the_checksum() {
 }
 
 #[test]
-fn newer_versions_are_rejected_without_touching_the_file() {
+fn incompatible_save_versions_prompt_for_a_new_save_without_touching_the_file() {
     let (_dir, store) = temp_store();
-    let text = encode(&Game::new("Mochi", 1, 1), &Journal::new(), 5).replacen(
-        "TERMAGOTCHI 3",
-        "TERMAGOTCHI 4",
-        1,
-    );
-    fs::write(store.path(), &text).expect("write future save");
-
-    match store.load() {
-        LoadOutcome::Corrupt { message, .. } => {
-            assert!(message.contains("unsupported save version"), "{message}");
-            assert_eq!(fs::read_to_string(store.path()).unwrap(), text);
+    let base = encode(&Game::new("Mochi", 1, 1), &Journal::new(), 5);
+    for header in ["TERMAGOTCHI 4", "TERMAGOTCHI 6", "HATCHWICK 1"] {
+        let text = base.replacen("TERMAGOTCHI 5", header, 1);
+        fs::write(store.path(), &text).expect("write incompatible save");
+        match store.load() {
+            LoadOutcome::Corrupt { message, .. } => {
+                assert!(message.contains("Please start a new save"), "{message}");
+                assert_eq!(fs::read_to_string(store.path()).unwrap(), text);
+            }
+            other => panic!("expected corruption, got {other:?}"),
         }
-        other => panic!("expected corruption, got {other:?}"),
     }
 }
 
@@ -349,68 +334,31 @@ fn living_pet_with_a_death_cause_is_rejected() {
 }
 
 #[test]
-fn legacy_hatchwick_saves_load_and_drop_depot_data() {
-    let (_dir, _store) = temp_store();
+fn invalid_equipment_is_cleared_and_unknown_trinkets_are_ignored() {
     let game = sample_game();
-    let text = legacy_v1(&game, 777);
-    let saved = decode(&text).expect("legacy save decodes");
-    assert_eq!(saved.game, game);
-    assert_eq!(saved.saved_at, 777);
-    assert_eq!(saved.journal.stats.generations, game.generation);
-    assert!(saved.journal.has_look(game.species, game.palette()));
-    assert!(saved.journal.has_stamp("hatches", 0));
-}
-
-#[test]
-fn v2_save_migrates_and_seeds_the_journal_from_the_current_pet() {
-    let game = sample_game();
-    let saved = decode(&v2_save(&game, 321)).expect("v2 save decodes");
-    assert_eq!(saved.game, game);
-    assert_eq!(saved.saved_at, 321);
-    assert_eq!(saved.journal.stats.generations, 3);
-    assert_eq!(saved.journal.stats.hatches, 1);
-    assert_eq!(saved.journal.looks_found(), 1);
-    assert_eq!(saved.journal.stats.meals, 0);
-    assert!(saved.journal.keepsakes.is_empty());
-    assert!(saved.journal.has_stamp("looks", 0));
-    assert!(saved.journal.keepsakes.is_empty());
-}
-
-#[test]
-fn v2_dead_pet_migrates_with_a_keepsake() {
-    let mut game = sample_game();
-    game.stage = Stage::Elder;
-    game.alive = false;
-    game.death = Some(DeathCause::OldAge);
-    let saved = decode(&v2_save(&game, 20)).expect("v2 dead save decodes");
-    assert_eq!(saved.journal.keepsakes.len(), 1);
-    assert_eq!(saved.journal.keepsakes[0].name, game.name);
-    assert_eq!(saved.journal.stats.elders_raised, 1);
-}
-
-#[test]
-fn legacy_default_path_migrates_to_the_new_location() {
-    let id = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
-    let dir = env::temp_dir().join(format!("termagotchi-migrate-{}-{id}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    let legacy_path = dir.join("hatchwick").join("save.txt");
-    fs::create_dir_all(legacy_path.parent().unwrap()).expect("legacy dir");
-    let game = sample_game();
-    fs::write(&legacy_path, legacy_v1(&game, 55)).expect("legacy save");
-    let path = dir.join("termagotchi").join("save.txt");
-    let store = Store {
-        path: path.clone(),
-        legacy_path: Some(legacy_path),
-    };
-    let saved = loaded(&store);
-    assert_eq!(saved.game, game);
-    assert!(path.exists(), "legacy save was migrated");
-    assert!(
-        fs::read_to_string(&path)
-            .unwrap()
-            .starts_with("TERMAGOTCHI 3 ")
+    let journal = sample_journal();
+    let text = encode(&game, &journal, 12);
+    let (_, body) = text.split_once('\n').expect("header");
+    let head = journal
+        .wardrobe
+        .equipped_in(crate::game::wardrobe::TrinketSlot::Head)
+        .expect("sample wears a hat");
+    let outfit = crate::game::wardrobe::TrinketId::BerryBib;
+    let swapped = body.replace(
+        &format!("j_trinket_head={}", head.token()),
+        &format!("j_trinket_head={}", outfit.token()),
     );
-    let _ = fs::remove_dir_all(&dir);
+    let saved = decode(&reseal(swapped)).expect("mismatched equipment is sanitized");
+    assert_eq!(saved.journal.wardrobe.equipped[0], None);
+
+    let empty = encode(&game, &Journal::new(), 1);
+    let (_, body) = empty.split_once('\n').expect("header");
+    let unknown = body
+        .replace("j_trinkets_seen=-", "j_trinkets_seen=not_a_trinket")
+        .replace("j_trinket_head=-", "j_trinket_head=not_a_trinket");
+    let saved = decode(&reseal(unknown)).expect("unknown trinkets are ignored");
+    assert!(saved.journal.wardrobe.seen.is_empty());
+    assert_eq!(saved.journal.wardrobe.equipped, [None, None, None]);
 }
 
 #[test]

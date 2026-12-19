@@ -10,6 +10,7 @@ use crate::clock::Delta;
 use crate::custom::{CustomModel, ModelLibrary};
 use crate::debug_console::{self, DebugAction, DebugConsole};
 use crate::game::journal::{BADGES, GUIDE_LOOKS, Journal, JournalEvent, WISH_SLOTS, find_badge};
+use crate::game::wardrobe::{TRINKET_COUNT, TrinketId, catalog, step_grouped_trinket};
 use crate::game::{
     Action, Event, Game, MiniGame, MiniSummary, SpriteSet, Stage, format_span, star_bar,
 };
@@ -48,10 +49,17 @@ pub enum JournalTab {
     Guide,
     Album,
     Wishes,
+    Closet,
 }
 
 impl JournalTab {
-    pub const ORDER: [Self; 4] = [Self::Badges, Self::Guide, Self::Album, Self::Wishes];
+    pub const ORDER: [Self; 5] = [
+        Self::Badges,
+        Self::Guide,
+        Self::Album,
+        Self::Wishes,
+        Self::Closet,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -59,6 +67,7 @@ impl JournalTab {
             Self::Guide => "Guide",
             Self::Album => "Album",
             Self::Wishes => "Wishes",
+            Self::Closet => "Closet",
         }
     }
 
@@ -77,6 +86,7 @@ pub struct JournalView {
     pub guide: usize,
     pub album: usize,
     pub wish: usize,
+    pub trinket: usize,
 }
 
 impl Default for JournalView {
@@ -87,6 +97,7 @@ impl Default for JournalView {
             guide: 0,
             album: 0,
             wish: 0,
+            trinket: 0,
         }
     }
 }
@@ -181,6 +192,9 @@ pub struct App {
     pub(crate) confirm_return: Mode,
     pub(crate) mini: Option<MiniGame>,
     pub(crate) name_input: String,
+    /// True while `name_input` still holds an untouched suggestion; the first
+    /// typed character replaces it instead of appending.
+    name_input_auto: bool,
     pub(crate) name_generation: u32,
     pub(crate) name_set: SpriteSet,
     pub(crate) name_custom: Option<String>,
@@ -226,6 +240,7 @@ impl App {
             confirm_return: Mode::Active,
             mini: None,
             name_input: String::new(),
+            name_input_auto: false,
             name_generation: 1,
             name_set: SpriteSet::Classic,
             name_custom: None,
@@ -584,7 +599,6 @@ impl App {
             self.debug.open();
             return;
         }
-
         match self.mode {
             Mode::NameEntry => self.key_name(key, now),
             Mode::Active => {
@@ -599,8 +613,22 @@ impl App {
             Mode::Recover => self.key_recover(key, now),
             Mode::Dead => self.key_dead(key, now),
             Mode::Studio => self.key_studio(key),
-            Mode::Journal => self.key_journal(key),
+            Mode::Journal => self.key_journal(key, now),
         }
+    }
+
+    /// Trinkets the current companion is wearing in the meadow.
+    pub(crate) fn worn_trinkets(&self) -> [Option<TrinketId>; 3] {
+        self.journal.wardrobe.equipped
+    }
+
+    /// Try on the highlighted Closet item in its slot, keeping all others.
+    pub(crate) fn closet_preview_trinkets(&self) -> [Option<TrinketId>; 3] {
+        let mut worn = self.journal.wardrobe.equipped;
+        if let Some(def) = catalog().get(self.journal_view.trinket) {
+            worn[def.slot.index()] = Some(def.id);
+        }
+        worn
     }
 
     /// Handle mouse clicks, drags and wheel events.
@@ -687,12 +715,21 @@ impl App {
             KeyCode::Left | KeyCode::Char('[') => self.step_name_model(-1),
             KeyCode::Right | KeyCode::Char(']') => self.step_name_model(1),
             KeyCode::Char(ch) if name_char(ch) => {
+                if self.name_input_auto {
+                    self.name_input.clear();
+                    self.name_input_auto = false;
+                }
                 if self.name_input.chars().count() < MAX_NAME_LEN {
                     self.name_input.push(ch);
                 }
             }
             KeyCode::Backspace => {
-                self.name_input.pop();
+                if self.name_input_auto {
+                    self.name_input.clear();
+                    self.name_input_auto = false;
+                } else {
+                    self.name_input.pop();
+                }
             }
             KeyCode::Enter => self.submit_name(now),
             KeyCode::Esc if self.has_game => self.mode = Mode::Dead,
@@ -706,6 +743,7 @@ impl App {
         }
         self.name_suggestion_index = (self.name_suggestion_index + 1) % self.name_suggestions.len();
         self.name_input = self.name_suggestions[self.name_suggestion_index].clone();
+        self.name_input_auto = true;
     }
 
     fn step_name_model(&mut self, delta: i32) {
@@ -835,28 +873,45 @@ impl App {
         self.mode = Mode::Journal;
     }
 
-    fn key_journal(&mut self, key: KeyEvent) {
+    fn key_journal(&mut self, key: KeyEvent, now: u64) {
         match key.code {
             KeyCode::Esc | KeyCode::Char('j' | 'J') => self.mode = Mode::Active,
             KeyCode::Left | KeyCode::Char('a' | 'A') => {
-                self.switch_journal_tab(self.journal_view.tab.step(-1));
+                self.switch_journal_tab(self.journal_view.tab.step(-1), now);
             }
             KeyCode::Right | KeyCode::Tab | KeyCode::Char('d' | 'D') => {
-                self.switch_journal_tab(self.journal_view.tab.step(1));
+                self.switch_journal_tab(self.journal_view.tab.step(1), now);
             }
-            KeyCode::BackTab => self.switch_journal_tab(self.journal_view.tab.step(-1)),
-            KeyCode::Up | KeyCode::Char('w' | 'W') => self.move_journal_selection(-1),
-            KeyCode::Down | KeyCode::Char('s' | 'S') => self.move_journal_selection(1),
-            KeyCode::Char('1') => self.switch_journal_tab(JournalTab::Badges),
-            KeyCode::Char('2') => self.switch_journal_tab(JournalTab::Guide),
-            KeyCode::Char('3') => self.switch_journal_tab(JournalTab::Album),
-            KeyCode::Char('4') => self.switch_journal_tab(JournalTab::Wishes),
+            KeyCode::BackTab => self.switch_journal_tab(self.journal_view.tab.step(-1), now),
+            KeyCode::Up | KeyCode::Char('w' | 'W') => self.move_journal_selection(-1, now),
+            KeyCode::Down | KeyCode::Char('s' | 'S') => self.move_journal_selection(1, now),
+            KeyCode::Char('1') => self.switch_journal_tab(JournalTab::Badges, now),
+            KeyCode::Char('2') => self.switch_journal_tab(JournalTab::Guide, now),
+            KeyCode::Char('3') => self.switch_journal_tab(JournalTab::Album, now),
+            KeyCode::Char('4') => self.switch_journal_tab(JournalTab::Wishes, now),
+            KeyCode::Char('5') => self.switch_journal_tab(JournalTab::Closet, now),
+            KeyCode::Enter | KeyCode::Char(' ')
+                if self.journal_view.tab == JournalTab::Closet
+                    && key.kind != KeyEventKind::Repeat =>
+            {
+                self.toggle_closet_trinket(now);
+            }
             KeyCode::Char('q' | 'Q') => self.open_confirm(),
             _ => {}
         }
     }
 
-    fn switch_journal_tab(&mut self, tab: JournalTab) {
+    fn toggle_closet_trinket(&mut self, now: u64) {
+        let Some(def) = catalog().get(self.journal_view.trinket) else {
+            return;
+        };
+        if self.journal.toggle_trinket(def.id) {
+            self.autosave = 0.0;
+            self.save_now(now);
+        }
+    }
+
+    fn switch_journal_tab(&mut self, tab: JournalTab, now: u64) {
         self.journal_view.tab = tab;
         if tab == JournalTab::Album {
             self.journal_view.album = self
@@ -864,14 +919,22 @@ impl App {
                 .album
                 .min(self.journal.keepsakes.len().saturating_sub(1));
         }
+        if tab == JournalTab::Closet {
+            self.journal_view.trinket = self
+                .journal_view
+                .trinket
+                .min(TRINKET_COUNT.saturating_sub(1));
+            self.mark_closet_selection_seen(now);
+        }
     }
 
-    fn move_journal_selection(&mut self, delta: i32) {
+    fn move_journal_selection(&mut self, delta: i32, now: u64) {
         let count = match self.journal_view.tab {
             JournalTab::Badges => BADGES.len(),
             JournalTab::Guide => GUIDE_LOOKS,
             JournalTab::Album => self.journal.keepsakes.len(),
             JournalTab::Wishes => WISH_SLOTS,
+            JournalTab::Closet => TRINKET_COUNT,
         };
         if count == 0 {
             return;
@@ -883,6 +946,22 @@ impl App {
             JournalTab::Guide => self.journal_view.guide = step(self.journal_view.guide),
             JournalTab::Album => self.journal_view.album = step(self.journal_view.album),
             JournalTab::Wishes => self.journal_view.wish = step(self.journal_view.wish),
+            JournalTab::Closet => {
+                let current = catalog()[self.journal_view.trinket.min(TRINKET_COUNT - 1)].id;
+                self.journal_view.trinket = step_grouped_trinket(current, delta).catalog_index();
+                self.mark_closet_selection_seen(now);
+            }
+        }
+    }
+
+    /// Visit the highlighted Closet item and persist its cleared new-item dot.
+    fn mark_closet_selection_seen(&mut self, now: u64) {
+        let Some(def) = catalog().get(self.journal_view.trinket) else {
+            return;
+        };
+        if self.journal.mark_trinket_seen(def.id) {
+            self.autosave = 0.0;
+            self.save_now(now);
         }
     }
 
@@ -1048,6 +1127,12 @@ impl App {
             ^ u64::from(self.name_generation).wrapping_mul(0x9E37_79B9_7F4A_7C15);
         self.name_suggestions = names::suggestions(seed, 3);
         self.name_suggestion_index = 0;
+        self.name_input = self
+            .name_suggestions
+            .first()
+            .cloned()
+            .unwrap_or_else(|| DEFAULT_NAME.to_string());
+        self.name_input_auto = true;
         self.name_set = SpriteSet::Classic;
         self.name_custom = None;
         self.models = ModelLibrary::load(&self.store.models_dir());
@@ -1222,6 +1307,22 @@ impl App {
                     title: "Wish fulfilled".to_string(),
                     detail: format!("{} · +{} XP", kind.def().title, xp),
                 },
+                JournalEvent::TrinketUnlocked {
+                    id,
+                    source,
+                    auto_equipped,
+                } => {
+                    let def = id.def();
+                    Toast {
+                        icon: def.emblem,
+                        title: if auto_equipped {
+                            "Trinket worn".to_string()
+                        } else {
+                            "New trinket".to_string()
+                        },
+                        detail: format!("{} · {}", def.name, source.label()),
+                    }
+                }
                 JournalEvent::LevelUp { level } => Toast {
                     icon: "✦",
                     title: format!("Hearth Level {level}"),

@@ -190,6 +190,7 @@ pub(crate) fn draw_main_frame(
     );
     draw_bezel(canvas, skin, layout);
     let game = app.game();
+    let worn = app.worn_trinkets();
     let bubble = (!app.capture_mode).then(|| {
         app.recent_message()
             .map(str::to_owned)
@@ -204,6 +205,7 @@ pub(crate) fn draw_main_frame(
         layout.screen.h,
         game,
         &app.models,
+        &worn,
         app.anim_time,
         app.wander_time,
         app.night,
@@ -743,7 +745,7 @@ pub(crate) fn draw_journal_shell(
     let items = [
         ("↑↓", "Select"),
         ("←→", "Tabs"),
-        ("1-4", "Jump"),
+        ("1-5", "Jump"),
         ("Esc", "Close"),
     ];
     let widths: Vec<i32> = items

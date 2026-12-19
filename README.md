@@ -32,10 +32,10 @@
 | 🍓 **Care that feels alive** | Feed, treat, play, clean, sleep, heal, train, and pet. Needs show through expressions, thought bubbles, particles, weather-like ambience, and a living pixel meadow — not a spreadsheet. |
 | 🖼️ **Switchable shells** | **Meadow Mint** is the default green shell; press `T` to preview Berry Pop, Sky Scout, Honey Sun, Twilight Plum, or Frameless too. Patterned shell panels and pixel-art stickers frame the meadow, rounded keys are built into the lower deck, and the Pocket Journal unfolds directly on the shell screen with its tabs in the header and its controls in the lower lip. Your choice is remembered separately from the pet save. |
 | 🎮 **Catch the Stars** | An 18-second pixel mini-game with a gliding basket, fruit, stars, rare Golden Stars, combo bonuses, 1–3 star ratings, and a proper result card. |
-| 📖 **A Pocket Journal** | Permanent progress across generations: 60 badge tiers, a Hearth Level, an 18-look Field Guide, a Keepsake Album, and three gentle Little Wishes. No streaks, timers, or FOMO. |
+| 📖 **A Pocket Journal** | Permanent progress across generations: 60 badge tiers, a Hearth Level, an 18-look Field Guide, a Keepsake Album, three gentle Little Wishes, and a 96-piece Trinket Closet your companion can wear. No streaks, timers, or FOMO. |
 | 🕰️ **Forgiving offline time** | Needs decay at half speed while you are away (capped at 8h); age keeps moving. Large gaps and laptop suspends get the same gentle policy with a “Welcome back” summary. |
 | 🐣 **Three adult forms** | Training and care mistakes decide whether your pet becomes a **Spark**, **Dewdrop**, or **Pebble** — each with its own palette and adult/elder art. |
-| 💾 **Crash-safe saves** | Versioned checksummed text saves, atomic writes, backup recovery, and automatic migration from legacy pre-rename saves. |
+| 💾 **Crash-safe saves** | Versioned checksummed text saves, atomic writes, and backup recovery; older incompatible saves prompt for a fresh save. |
 | 🪶 **Tiny and fast** | Written in Rust 2024 with original pixel art, powered by [Termforge](https://github.com/KakiGit/termforge) and `crossterm` — just two direct crates. |
 
 ---
@@ -83,7 +83,7 @@ Every generation begins with one of five little souls. Each has their own look, 
 
 ## 📖 Meet the Pocket Journal
 
-Press `J` anywhere on the meadow. The Journal opens inside whichever shell you chose: its four tabs settle into the shell header, the Hearth Level and badge counts sit at the top of the screen, and two paper pages open directly underneath. The pet keeps living while you browse, and everything is saved with your companion and carried across generations.
+Press `J` anywhere on the meadow. The Journal opens inside whichever shell you chose: its five tabs settle into the shell header, the Hearth Level and badge counts sit at the top of the screen, and two paper pages open directly underneath. The pet keeps living while you browse, and everything is saved with your companion and carried across generations.
 
 <p align="center">
   <img src="assets/journal-preview.png" alt="The Pocket Journal open inside the Meadow Mint shell: tabs in the header, Hearth Level and counters above two paper pages of badges." width="1000">
@@ -94,8 +94,11 @@ Press `J` anywhere on the meadow. The Journal opens inside whichever shell you c
 - **Field Guide:** 18 look cards — three adult forms × six meadow tints. A look is discovered when a companion reaches Adult. Locked cards show their name and goal; discovered cards show their colour and a note.
 - **Keepsake Album:** remembers your last 12 companions with name, generation, look, lifespan, and cause. The newest card appears first.
 - **Little Wishes:** three small, non-expiring goals at a time, such as “Catch 5 stars” or “Share 3 meals.” Complete one, earn XP, and a fresh wish takes its place. No timers, no daily reset, no punishment for ignoring them.
+- **Trinket Closet:** a fixed 96-piece catalog — 24 wearable designs, each in four finishes (**Classic**, **Gilded**, **Moonlit**, and **Rainbow**) — with one specific trinket tied to every task: the 60 badge tiers, 18 Field Guide looks, 12 Keepsake Album slots, and six repeatable Wish achievement stages (**1, 5, 15, 30, 60, 100** total wishes). Completion order never changes which item a task awards. Trinkets are purely cosmetic and come in three slots: **Head**, **Outfit**, and **Accessory**. Press `5` in the Journal to browse the collection, try any item on your live companion (even locked ones), and press `Enter` to wear or take it off. Locked items state exactly which task must be completed, such as “Earn Good Appetite ★★☆” or “Discover Classic Dewdrop in the Field Guide”. A new unlock fills an empty slot automatically; existing choices are never replaced. Ownership and outfit are account-wide, so they carry across death, hatching, and every new generation, while new trinkets keep a red dot on the Closet tab and their list row until highlighted. Badge, Field Guide, and Wish detail pages preview that task's exact next reward above the progress bar, and Closet navigation follows the visible row order from top to bottom.
 
 Some badges celebrate care (Good Appetite, Bubble Buddy, Gentle Hands), play (Star Collector, Combo Crescendo, High Scorer, Lucky Star), growth (First Hatch, Perfect Childhood, Three of a Kind, Look Collector, Family Tree), and legacy (Golden Years, Keeper of Days).
+
+Trinkets include the Star Cap, Berry Bib, Winner’s Rosette, Bubble Crown, Meadow Apron, Study Glasses, Heart Beret, Party Vest, Suds Scarf, Apple Beret, Rain Poncho, Memory Locket, Cozy Nightcap, Gardener Overalls, Lucky Bell, Explorer Hat, Starry Cape, Pearl Collar, Golden Halo, Cloud Pajamas, Bow Tie, Cupcake Hat, Royal Ruff, and Comet Monocle. Hats sit above the sprite, outfits cover the torso, and accessories perch at the face or neck across all five families, every growth stage, and both walking views.
 
 ---
 
@@ -184,7 +187,7 @@ All blocked actions explain themselves in the hint line.
 - **Mini-game:** *Catch the Stars* lasts 18 seconds. Glide the basket to catch fruit (+2), stars (+4), and rare Golden Stars (+8), while dodging rocks (−3). Clean catches build a combo: every 5 catches adds +1 bonus point (up to +2), and a rock resets it. The HUD shows the live 1–3 star rating, combo, personal best, time, and score, and the last six seconds gently speed up. Finishing shows a result card with stars, catches, best combo, new best, and any badges or wishes earned. Finishing pays happiness (with a small bonus per star), bond, discipline, weight loss, and energy/satiety costs; aborting gives a smaller reward.
 - **Time away:** needs decay at half speed for up to 8h, then pause; age always advances. Neglect cannot kill you while away, but old age still can. Large gaps like laptop suspend use the same policy and show a “Welcome back” summary.
 
-Core balance constants live in [`src/game/balance.rs`](src/game/balance.rs); mini-game constants live in [`src/game/minigame.rs`](src/game/minigame.rs); badges, wishes, looks, and Hearth Level tuning live in [`src/game/journal.rs`](src/game/journal.rs).
+Core balance constants live in [`src/game/balance.rs`](src/game/balance.rs); mini-game constants live in [`src/game/minigame.rs`](src/game/minigame.rs); badges, wishes, looks, and Hearth Level tuning live in [`src/game/journal.rs`](src/game/journal.rs); the fixed task-to-trinket map lives in [`src/game/rewards.rs`](src/game/rewards.rs); the trinket catalog and wardrobe equipment rules live in [`src/game/wardrobe.rs`](src/game/wardrobe.rs).
 
 ---
 
@@ -198,14 +201,14 @@ The save path is chosen in this order:
 4. `~/.local/share/termagotchi/save.txt`
 5. `./termagotchi/save.txt` when no home directory is available
 
-If no Termagotchi save exists yet, a save from the previous app name is loaded and migrated automatically. A legacy save-path environment override is still honoured when present.
+This version uses a fresh save format. Saves from older versions are not migrated; the recovery screen asks you to start a new save.
 
 Saves happen after every care action, mini-game, on quit, and every 30 seconds while a living pet is active. The current pet and the Pocket Journal are stored together, so backups and recovery restore both.
 
-- **Format:** versioned text (`TERMAGOTCHI 3 <checksum>`), explicit `key=value` fields, hex-encoded name, 64-bit FNV-1a checksum — no serializer dependency. Journal progress uses `j_` prefix fields, stable badge and wish tokens, and compact keepsake records.
+- **Format:** versioned text (`TERMAGOTCHI 5 <checksum>`), explicit `key=value` fields, hex-encoded name, 64-bit FNV-1a checksum — no serializer dependency. Journal progress uses `j_` prefix fields, stable badge, wish, and trinket tokens, compact keepsake records, seen-trinket tokens, and per-slot equipped fields. Trinket ownership is derived from completed tasks rather than stored separately.
 - **Atomic writes:** write + sync `save.txt.tmp`, copy the previous valid save to `save.txt.bak`, rename the temp file over the main save.
 - **Recovery:** if the main file is unreadable, a recovery screen offers the backup, a new pet, or quitting without writing. A corrupt main file is never copied over a good backup. Starting a new pet from backup recovery keeps the backup’s Journal.
-- **Legacy saves:** version-2 saves and version-1 saves from before the rename load cleanly; retired fields are ignored. A pre-Journal save gets a Journal seeded quietly from the current pet (generation, adult look, hatch, and keepsake if applicable) without a burst of unlock toasts.
+- **Older saves:** version-1 through version-4 saves are not migrated. Loading one shows an incompatibility message asking you to start a new save; the old file is left untouched. Seen and equipped trinket tokens are sanitized against current task completion on load.
 - Unknown fields are ignored for forward compatibility; newer format versions are refused and left untouched.
 
 ---
@@ -242,11 +245,14 @@ src/rng.rs               small seeded xorshift PRNG
 src/app.rs               game ShellGame implementation: screens, input, saves
 src/game/                pure pet rules: needs, life stages, Catch the Stars
 src/game/journal.rs      badges, Hearth Level, Field Guide, keepsakes, Little Wishes
+src/game/rewards.rs      fixed task-to-trinket reward map and requirement text
+src/game/wardrobe.rs     collectable trinket catalog and equip/seen rules
 src/names.rs             order-2 Markov chain cute-name generator
 src/store.rs             save codec, checksums, atomic writes, recovery, migration
 src/custom.rs            community .tmesh discovery, validation, and sprite baking
 src/ui/                  symbol bars, pixel scenes, sprites, pixel helpers
-src/ui/journal.rs        Pocket Journal tabs and detail pages
+src/ui/journal.rs        Pocket Journal tabs, Trinket Closet, and detail pages
+src/ui/trinkets.rs       wearable trinket overlay art and placement hints
 src/ui/result.rs         Catch the Stars result card
 src/recorder.rs          opt-in deterministic captures for the README GIF + portraits
 assets/                  README GIF, companion portraits, sprites, and Blender exports

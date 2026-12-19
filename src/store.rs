@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use crate::game::journal::{
     Journal, JournalStats, Keepsake, Stamp, WISH_SLOTS, Wish, WishKind, find_badge,
 };
+use crate::game::wardrobe::{TrinketId, TrinketSlot, Wardrobe, find_trinket};
 use crate::game::{
     CD_MEDICINE, CD_PET, CD_TRAIN, CD_TREAT, COOLDOWN_SLOTS, DeathCause, Game, Species, SpriteSet,
     Stage,
@@ -15,9 +16,7 @@ use crate::game::{
 use crate::rng::Rng;
 
 const MAGIC: &str = "TERMAGOTCHI";
-const VERSION: &str = "3";
-const LEGACY_VERSION: &str = "1";
-const LEGACY_MAGIC: &str = "HATCHWICK";
+const VERSION: &str = "5";
 
 #[derive(Debug)]
 pub struct Saved {
@@ -44,31 +43,19 @@ enum ReadError {
 #[derive(Debug, Clone)]
 pub struct Store {
     path: PathBuf,
-    legacy_path: Option<PathBuf>,
 }
 
 impl Store {
     pub fn new(path: impl Into<PathBuf>) -> Self {
-        Self {
-            path: path.into(),
-            legacy_path: None,
-        }
+        Self { path: path.into() }
     }
 
     pub fn from_env() -> Self {
         if let Some(path) = env::var_os("TERMAGOTCHI_SAVE").filter(|v| !v.is_empty()) {
             return Self::new(path);
         }
-        if let Some(path) = env::var_os("HATCHWICK_SAVE").filter(|v| !v.is_empty()) {
-            return Self::new(path);
-        }
         let data_home = data_home();
-        let path = data_home.join("termagotchi").join("save.txt");
-        let legacy = data_home.join("hatchwick").join("save.txt");
-        Self {
-            path,
-            legacy_path: legacy.exists().then_some(legacy),
-        }
+        Self::new(data_home.join("termagotchi").join("save.txt"))
     }
 
     pub fn path(&self) -> &Path {
@@ -87,28 +74,10 @@ impl Store {
     pub fn load(&self) -> LoadOutcome {
         match read_saved(&self.path) {
             Ok(saved) => LoadOutcome::Loaded(saved),
-            Err(ReadError::Missing) => self.load_legacy(),
-            Err(ReadError::Invalid(message)) => LoadOutcome::Corrupt {
-                message,
-                backup: read_saved(&with_suffix(&self.path, ".bak")).ok(),
-            },
-        }
-    }
-
-    fn load_legacy(&self) -> LoadOutcome {
-        let Some(legacy) = &self.legacy_path else {
-            return LoadOutcome::Missing;
-        };
-        match read_saved(legacy) {
-            Ok(saved) => {
-                // Migrate the legacy save into the Termagotchi location.
-                let _ = self.save(&saved.game, &saved.journal, saved.saved_at);
-                LoadOutcome::Loaded(saved)
-            }
             Err(ReadError::Missing) => LoadOutcome::Missing,
             Err(ReadError::Invalid(message)) => LoadOutcome::Corrupt {
                 message,
-                backup: read_saved(&with_suffix(legacy, ".bak")).ok(),
+                backup: read_saved(&with_suffix(&self.path, ".bak")).ok(),
             },
         }
     }
@@ -269,6 +238,29 @@ fn encode_journal(body: &mut String, journal: &Journal) {
     add(body, "j_wishes_done", stats.wishes_done);
     add(body, "j_unlocked", encode_stamps(&journal.unlocked));
     add(body, "j_keepsakes", encode_keepsakes(&journal.keepsakes));
+    add(
+        body,
+        "j_trinkets_seen",
+        encode_trinkets(&journal.wardrobe.seen),
+    );
+    for slot in TrinketSlot::ALL {
+        let token = journal
+            .wardrobe
+            .equipped_in(slot)
+            .map_or("-", |id| id.token());
+        add(body, &format!("j_trinket_{}", slot.token()), token);
+    }
+}
+
+fn encode_trinkets(trinkets: &[TrinketId]) -> String {
+    if trinkets.is_empty() {
+        return "-".to_string();
+    }
+    trinkets
+        .iter()
+        .map(|id| id.token())
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 fn encode_stamps(stamps: &[Stamp]) -> String {
@@ -308,9 +300,9 @@ fn decode(text: &str) -> Result<Saved, String> {
     let (header, body) = text
         .split_once('\n')
         .ok_or_else(|| "missing header".to_string())?;
-    let version = verify_header(header, body)?;
+    verify_header(header, body)?;
     let fields = parse_fields(body)?;
-    build_saved(&fields, version)
+    build_saved(&fields)
 }
 
 fn verify_header(header: &str, body: &str) -> Result<u32, String> {
@@ -321,18 +313,15 @@ fn verify_header(header: &str, body: &str) -> Result<u32, String> {
     let version = parts
         .next()
         .ok_or_else(|| "not a Termagotchi save".to_string())?;
-    let known = match (magic, version) {
-        (MAGIC, "3") => Some(3),
-        (MAGIC, "2") => Some(2),
-        (MAGIC, LEGACY_VERSION) | (LEGACY_MAGIC, LEGACY_VERSION) => Some(1),
-        _ => None,
-    };
-    let Some(number) = known else {
-        if matches!(magic, MAGIC | LEGACY_MAGIC) {
-            return Err(format!("unsupported save version: {version}"));
+    if version != VERSION {
+        if matches!(magic, MAGIC | "HATCHWICK") {
+            return Err(
+                "This save is not compatible with this version. Please start a new save."
+                    .to_string(),
+            );
         }
         return Err("not a Termagotchi save".to_string());
-    };
+    }
     let sum_text = parts.next().ok_or_else(|| "missing checksum".to_string())?;
     if parts.next().is_some() {
         return Err("malformed header".to_string());
@@ -341,7 +330,7 @@ fn verify_header(header: &str, body: &str) -> Result<u32, String> {
     if checksum(body.as_bytes()) != expected {
         return Err("checksum mismatch".to_string());
     }
-    Ok(number)
+    Ok(5)
 }
 
 fn parse_fields(body: &str) -> Result<HashMap<&str, &str>, String> {
@@ -360,7 +349,7 @@ fn parse_fields(body: &str) -> Result<HashMap<&str, &str>, String> {
     Ok(fields)
 }
 
-fn build_saved(fields: &HashMap<&str, &str>, version: u32) -> Result<Saved, String> {
+fn build_saved(fields: &HashMap<&str, &str>) -> Result<Saved, String> {
     macro_rules! get {
         ($key:literal) => {
             fields
@@ -430,14 +419,9 @@ fn build_saved(fields: &HashMap<&str, &str>, version: u32) -> Result<Saved, Stri
             .filter(|value| !value.is_empty()),
     };
     game.sanitize();
-    let journal = if version >= 3 {
-        parse_journal(fields)?
-    } else {
-        Journal::adopted(&game)
-    };
     Ok(Saved {
         game,
-        journal,
+        journal: parse_journal(fields)?,
         saved_at: parse_u64(get!("saved_at"), "saved_at")?,
     })
 }
@@ -450,6 +434,7 @@ fn need<'a>(fields: &HashMap<&'a str, &'a str>, key: &str) -> Result<&'a str, St
 }
 
 fn parse_journal(fields: &HashMap<&str, &str>) -> Result<Journal, String> {
+    let keepsakes = parse_keepsakes(need(fields, "j_keepsakes")?)?;
     let stats = JournalStats {
         meals: parse_u32(need(fields, "j_meals")?, "j_meals")?,
         treats: parse_u32(need(fields, "j_treats")?, "j_treats")?,
@@ -489,14 +474,38 @@ fn parse_journal(fields: &HashMap<&str, &str>) -> Result<Journal, String> {
     let mut journal = Journal {
         stats,
         unlocked: parse_stamps(need(fields, "j_unlocked")?)?,
-        keepsakes: parse_keepsakes(need(fields, "j_keepsakes")?)?,
+        keepsakes,
+        wardrobe: parse_wardrobe(fields)?,
         xp: parse_u64(need(fields, "j_xp")?, "j_xp")?,
         wishes,
         wish_cursor: parse_u32(need(fields, "j_wish_cursor")?, "j_wish_cursor")? as usize,
         last_level: 1,
+        pending_rewards: Vec::new(),
     };
     journal.sanitize();
     Ok(journal)
+}
+
+fn parse_wardrobe(fields: &HashMap<&str, &str>) -> Result<Wardrobe, String> {
+    let seen = parse_trinket_list(need(fields, "j_trinkets_seen")?);
+    let mut equipped = [None; TrinketSlot::ALL.len()];
+    for slot in TrinketSlot::ALL {
+        let key = format!("j_trinket_{}", slot.token());
+        let value = need(fields, &key)?;
+        if let Some(def) = find_trinket(value) {
+            equipped[slot.index()] = Some(def.id);
+        }
+    }
+    Ok(Wardrobe { seen, equipped })
+}
+
+fn parse_trinket_list(text: &str) -> Vec<TrinketId> {
+    if text == "-" {
+        return Vec::new();
+    }
+    text.split(',')
+        .filter_map(|token| find_trinket(token).map(|def| def.id))
+        .collect()
 }
 
 fn parse_stamps(text: &str) -> Result<Vec<Stamp>, String> {

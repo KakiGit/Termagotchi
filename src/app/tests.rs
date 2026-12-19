@@ -7,6 +7,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::*;
 use crate::game::journal::Journal;
+use crate::game::wardrobe::{TrinketId, TrinketSlot};
 use crate::game::{DeathCause, Species, Stage};
 use crate::store::{LoadOutcome, Saved, Store};
 use termforge::Camera;
@@ -112,12 +113,25 @@ fn first_run_asks_for_a_name_and_saves_the_new_pet() {
 fn name_entry_defaults_and_filters_input() {
     let (_dir, store) = temp_store();
     let mut app = App::new(store.clone(), 10, 1);
+    assert_eq!(app.name_input, app.name_suggestions[0]);
+    assert!(app.name_input_auto);
     type_text(&mut app, "Ab!c", 10);
-    assert_eq!(app.name_input, "Abc");
+    assert_eq!(
+        app.name_input, "Abc",
+        "typing replaces the default suggestion"
+    );
+    assert!(!app.name_input_auto);
     press(&mut app, KeyCode::Backspace, 10);
     assert_eq!(app.name_input, "Ab");
     press(&mut app, KeyCode::Enter, 10);
     assert_eq!(app.game().name, "Ab");
+
+    let (_dir3, store3) = temp_store();
+    let mut cleared = App::new(store3, 10, 1);
+    press(&mut cleared, KeyCode::Backspace, 10);
+    assert!(cleared.name_input.is_empty());
+    press(&mut cleared, KeyCode::Enter, 10);
+    assert_eq!(cleared.game().name, cleared.name_suggestions[0]);
 
     let (_dir2, store2) = temp_store();
     let mut default_app = App::new(store2.clone(), 10, 1);
@@ -689,6 +703,16 @@ fn journal_navigation_and_confirm_overlay_work() {
     assert_eq!(app.journal_view.tab, JournalTab::Wishes);
     press(&mut app, KeyCode::Down, 100);
     assert_eq!(app.journal_view.wish, 1);
+    press(&mut app, KeyCode::Char('5'), 100);
+    assert_eq!(app.journal_view.tab, JournalTab::Closet);
+    press(&mut app, KeyCode::Down, 100);
+    assert_eq!(
+        app.journal_view.trinket,
+        TrinketId::BubbleCrown.catalog_index(),
+        "Closet navigation follows visible top-to-bottom rows"
+    );
+    press(&mut app, KeyCode::Up, 100);
+    assert_eq!(app.journal_view.trinket, TrinketId::StarCap.catalog_index());
     press(&mut app, KeyCode::Right, 100);
     assert_eq!(app.journal_view.tab, JournalTab::Badges, "tabs wrap");
 
@@ -1160,4 +1184,137 @@ fn debug_console_newgen_opens_name_picking_for_the_next_generation() {
     assert_eq!(saved.game.stage, Stage::Egg);
     assert_eq!(saved.game.sprite_set(), crate::game::SpriteSet::Sprout);
     assert_eq!(saved.journal.stats.generations, 2);
+}
+
+#[test]
+fn first_unlock_awards_its_fixed_trinket_auto_equips_and_saves() {
+    let (_dir, store) = temp_store();
+    save_pet(&store, &child_game(), 100).expect("save");
+    let mut app = App::new(store.clone(), 100, 1);
+
+    press(&mut app, KeyCode::Char('1'), 100);
+
+    assert!(app.journal.owns_trinket(TrinketId::StarCap));
+    assert_eq!(
+        app.journal.wardrobe.equipped_in(TrinketSlot::Head),
+        Some(TrinketId::StarCap)
+    );
+    assert!(
+        app.toasts
+            .iter()
+            .any(|toast| { toast.title == "Trinket worn" && toast.detail.contains("Star Cap") })
+    );
+    let saved = load(&store);
+    assert_eq!(saved.journal.wardrobe, app.journal.wardrobe);
+    assert_eq!(saved.journal.owned_trinkets(), app.journal.owned_trinkets());
+}
+
+#[test]
+fn closet_equips_toggle_save_and_survive_a_new_generation() {
+    let (_dir, store) = temp_store();
+    let mut journal = Journal::new();
+    journal.record_care(crate::game::Action::Meal);
+    journal.refresh();
+    journal.record_care(crate::game::Action::Clean);
+    journal.refresh();
+    journal.record_care(crate::game::Action::Treat);
+    journal.refresh();
+    let outfit_item = crate::game::rewards::item_for(crate::game::rewards::RewardSource::Badge {
+        badge: "cleans",
+        tier: 0,
+    })
+    .expect("cleans reward");
+    let second_head = crate::game::rewards::item_for(crate::game::rewards::RewardSource::Badge {
+        badge: "treats",
+        tier: 0,
+    })
+    .expect("treats reward");
+    assert_eq!(outfit_item.def().slot, TrinketSlot::Outfit);
+    assert_eq!(second_head.def().slot, TrinketSlot::Head);
+    store
+        .save(&child_game(), &journal, 100)
+        .expect("save with trinkets");
+    let mut app = App::new(store.clone(), 100, 1);
+
+    press(&mut app, KeyCode::Char('j'), 100);
+    press(&mut app, KeyCode::Char('5'), 100);
+    assert_eq!(app.journal_view.tab, JournalTab::Closet);
+    assert_eq!(app.journal_view.trinket, 0);
+    assert_eq!(
+        app.journal.wardrobe.equipped_in(TrinketSlot::Head),
+        Some(TrinketId::StarCap)
+    );
+    assert_eq!(
+        app.journal.wardrobe.equipped_in(TrinketSlot::Outfit),
+        Some(outfit_item)
+    );
+
+    press(&mut app, KeyCode::Enter, 100);
+    assert_eq!(app.journal.wardrobe.equipped_in(TrinketSlot::Head), None);
+    assert_eq!(
+        load(&store).journal.wardrobe.equipped_in(TrinketSlot::Head),
+        None
+    );
+    press(&mut app, KeyCode::Char(' '), 100);
+    assert_eq!(
+        app.journal.wardrobe.equipped_in(TrinketSlot::Head),
+        Some(TrinketId::StarCap)
+    );
+
+    app.journal_view.trinket = second_head.catalog_index();
+    press(&mut app, KeyCode::Enter, 100);
+    assert_eq!(
+        app.journal.wardrobe.equipped_in(TrinketSlot::Head),
+        Some(second_head)
+    );
+    assert_eq!(
+        app.journal.wardrobe.equipped_in(TrinketSlot::Outfit),
+        Some(outfit_item),
+        "replacing headwear leaves the outfit alone"
+    );
+
+    // Locked items cannot be equipped.
+    app.journal_view.trinket = TrinketId::BubbleCrown.catalog_index();
+    press(&mut app, KeyCode::Enter, 100);
+    assert!(!app.journal.owns_trinket(TrinketId::BubbleCrown));
+    assert_eq!(
+        app.journal.wardrobe.equipped_in(TrinketSlot::Head),
+        Some(second_head)
+    );
+
+    let saved = journal_after_reload(&store);
+    assert_eq!(
+        saved.wardrobe.equipped_in(TrinketSlot::Head),
+        Some(second_head)
+    );
+    assert_eq!(
+        saved.wardrobe.equipped_in(TrinketSlot::Outfit),
+        Some(outfit_item)
+    );
+
+    // A new generation inherits the same account-wide closet and ownership.
+    let (_dir2, store2) = temp_store();
+    let mut dead = child_game();
+    dead.alive = false;
+    dead.death = Some(DeathCause::Neglect);
+    store2.save(&dead, &saved, 200).expect("dead save");
+    let mut next = App::new(store2.clone(), 200, 1);
+    assert_eq!(next.mode(), Mode::Dead);
+    press(&mut next, KeyCode::Char('n'), 200);
+    press(&mut next, KeyCode::Enter, 200);
+    assert_eq!(next.mode(), Mode::Active);
+    assert_eq!(next.game().generation, 2);
+    assert_eq!(
+        next.journal.wardrobe.equipped_in(TrinketSlot::Head),
+        Some(second_head)
+    );
+    assert_eq!(
+        next.journal.wardrobe.equipped_in(TrinketSlot::Outfit),
+        Some(outfit_item)
+    );
+    assert_eq!(load(&store2).journal.wardrobe, next.journal.wardrobe);
+}
+
+fn journal_after_reload(store: &Store) -> Journal {
+    App::new(store.clone(), 100, 1).journal
 }

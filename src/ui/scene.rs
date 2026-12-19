@@ -5,12 +5,16 @@ use crossterm::style::Color as C;
 use crate::app::{Effect, EffectKind};
 use crate::assets::AssetId;
 use crate::custom::ModelLibrary;
+use crate::game::wardrobe::{TrinketId, TrinketSlot};
 use crate::game::{Game, ItemKind, MINI_COLUMNS, MINI_ROWS, MiniGame, SpriteSet, Stage};
 use termforge::EngineGraphics;
 
 use super::pixel::{PixelCanvas, Rgb, hash2};
 use super::sprites::{PetSprite, SpriteView, sprite_for, sprite_for_view};
+use super::trinkets;
 use super::{Canvas, blit_cells};
+
+pub(crate) type WornTrinkets = [Option<TrinketId>; TrinketSlot::ALL.len()];
 
 const HEART: Rgb = Rgb::hex(0xFF7FA8);
 const HEART_LIGHT: Rgb = Rgb::hex(0xFFB7D5);
@@ -159,6 +163,7 @@ pub(crate) fn draw_scene(
     scene_rows: i32,
     game: &Game,
     models: &ModelLibrary,
+    trinkets: &WornTrinkets,
     anim: f64,
     wander: f64,
     night: f64,
@@ -177,6 +182,7 @@ pub(crate) fn draw_scene(
         scene_rows,
         game,
         models,
+        trinkets,
         anim,
         wander,
         night,
@@ -200,6 +206,7 @@ pub(crate) fn draw_scene_in(
     area_h: i32,
     game: &Game,
     models: &ModelLibrary,
+    trinkets: &WornTrinkets,
     anim: f64,
     wander: f64,
     night: f64,
@@ -306,6 +313,7 @@ pub(crate) fn draw_scene_in(
         &mut pixels,
         &sprite,
         game,
+        trinkets,
         anim,
         pet_t,
         pose,
@@ -956,6 +964,7 @@ fn draw_pet(
     pixels: &mut PixelCanvas,
     sprite: &PetSprite,
     game: &Game,
+    trinkets_worn: &WornTrinkets,
     anim: f64,
     pet_t: f64,
     pose: PetPose,
@@ -989,18 +998,19 @@ fn draw_pet(
             art_x
         }
     };
-    let row_shift = |art_y: usize| -> i32 {
+    let row_shift = |art_y: i32| -> i32 {
         if game.stage == Stage::Egg {
-            (((art_y as f64 - center_row) * egg_amp * (anim * egg_angle).sin()) * sf).round() as i32
+            (((f64::from(art_y) - center_row) * egg_amp * (anim * egg_angle).sin()) * sf).round()
+                as i32
         } else if walk.walking && view.is_side() {
-            (((art_y as f64 - center_row) * 0.085 * (wander * 4.0).sin()) * sf).round() as i32
+            (((f64::from(art_y) - center_row) * 0.085 * (wander * 4.0).sin()) * sf).round() as i32
         } else {
             0
         }
     };
 
     for (art_y, row) in sprite.rows.iter().enumerate() {
-        let shift = row_shift(art_y);
+        let shift = row_shift(art_y as i32);
         for (art_x, ch) in row.chars().enumerate() {
             let mapped = if ch == 'e' || ch == 'w' { 'b' } else { ch };
             let Some(color) = map_pet_color(mapped, &sprite.palette, sick_tint) else {
@@ -1019,7 +1029,7 @@ fn draw_pet(
 
     if alive && !closed {
         for (art_y, row) in sprite.rows.iter().enumerate() {
-            let shift = row_shift(art_y);
+            let shift = row_shift(art_y as i32);
             for (art_x, ch) in row.chars().enumerate() {
                 let color = match ch {
                     'e' => sprite.palette.eye,
@@ -1037,7 +1047,7 @@ fn draw_pet(
         }
     } else {
         for eye in &eyes {
-            let shift = row_shift(eye.max_y as usize);
+            let shift = row_shift(eye.max_y);
             for art_x in eye.min_x..=eye.max_x {
                 paint_art_pixel(
                     pixels,
@@ -1064,7 +1074,7 @@ fn draw_pet(
         }
     }
 
-    if game.stage == Stage::Elder && alive {
+    if game.stage == Stage::Elder && alive && trinkets_worn[TrinketSlot::Head.index()].is_none() {
         let shift = row_shift(1);
         for art_x in (cx - 3)..=(cx + 3) {
             paint_art_pixel(
@@ -1093,7 +1103,171 @@ fn draw_pet(
         );
     }
 
+    if alive && game.stage != Stage::Egg {
+        for slot in [
+            TrinketSlot::Outfit,
+            TrinketSlot::Accessory,
+            TrinketSlot::Head,
+        ] {
+            let Some(id) = trinkets_worn[slot.index()] else {
+                continue;
+            };
+            draw_trinket(
+                pixels, sprite, id, slot, view, ox, oy, s, hx, flip, &row_shift,
+            );
+        }
+    }
+
     metrics
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_trinket(
+    pixels: &mut PixelCanvas,
+    sprite: &PetSprite,
+    id: TrinketId,
+    slot: TrinketSlot,
+    view: SpriteView,
+    ox: i32,
+    oy: i32,
+    scale: i32,
+    hx: i32,
+    flip: bool,
+    row_shift: &impl Fn(i32) -> i32,
+) {
+    let art = trinkets::art(id);
+    let side = view.is_side();
+    let center_x = sprite.width / 2 + i32::from(side);
+    let slot_y = match slot {
+        TrinketSlot::Head => 0,
+        TrinketSlot::Outfit => ((f64::from(sprite.height) * 0.43).round()) as i32,
+        TrinketSlot::Accessory => ((f64::from(sprite.height) * 0.34).round()) as i32,
+    };
+    let left = center_x - art.width() / 2 + art.dx + if side { art.side_dx } else { 0 };
+    let top = slot_y + art.dy;
+    let sx = scale * hx;
+    for (row, line) in art.rows.iter().enumerate() {
+        let art_y = top + row as i32;
+        let shift = row_shift(art_y);
+        for (col, ch) in line.chars().enumerate() {
+            let Some(color) = trinkets::color(ch, id.finish()) else {
+                continue;
+            };
+            let art_x = left + col as i32;
+            let mapped = if flip {
+                sprite.width - 1 - art_x
+            } else {
+                art_x
+            };
+            paint_art_pixel(
+                pixels,
+                ox + (mapped + shift) * sx,
+                oy + art_y * scale,
+                scale,
+                color,
+            );
+        }
+    }
+}
+
+/// Draw a still, front-facing companion preview as half-block cells.
+/// Used by the Journal's Closet page so try-on matches the meadow renderer.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_pet_preview(
+    canvas: &mut Canvas,
+    x: i32,
+    y: i32,
+    width: i32,
+    rows: i32,
+    game: &Game,
+    models: &ModelLibrary,
+    worn: &WornTrinkets,
+) {
+    draw_pet_preview_view(
+        canvas,
+        x,
+        y,
+        width,
+        rows,
+        game,
+        models,
+        worn,
+        SpriteView::Front,
+    );
+}
+
+/// Same preview renderer with an explicit view, used by visual QA sheets.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_pet_preview_view(
+    canvas: &mut Canvas,
+    x: i32,
+    y: i32,
+    width: i32,
+    rows: i32,
+    game: &Game,
+    models: &ModelLibrary,
+    worn: &WornTrinkets,
+    view: SpriteView,
+) {
+    if width < 8 || rows < 5 {
+        return;
+    }
+    let paper = Rgb::hex(0xFFF8EB);
+    let mut pixels = PixelCanvas::new(width, rows * 2, paper);
+    let sprite = if view == SpriteView::Front {
+        sprite_for(game, models)
+    } else {
+        sprite_for_view(game, view, models)
+    };
+    // The Closet passes larger boxes on roomy terminals; render crisper
+    // pixel art there instead of stretching the 1x preview.
+    let scale = if width >= 57 && rows >= 30 {
+        3
+    } else if width >= 40 && rows >= 20 {
+        2
+    } else {
+        1
+    };
+    let base_left = ((width - sprite.width * scale) / 2).max(0);
+    let base_top = ((rows * 2 - sprite.height * scale).max(0)) / 2;
+    let metrics = Metrics {
+        center_x: base_left + sprite.width * scale / 2,
+        base_top,
+        width: sprite.width * scale,
+        height: sprite.height * scale,
+        scale,
+        hscale: 1,
+    };
+    let pose = PetPose {
+        metrics,
+        waking_happy: false,
+    };
+    let walk = WalkState {
+        progress: 0.5,
+        facing: Facing::Front,
+        walking: false,
+        pause_t: 0.0,
+    };
+    draw_pet(
+        &mut pixels,
+        &sprite,
+        game,
+        worn,
+        0.0,
+        0.0,
+        pose,
+        view,
+        false,
+        0.0,
+        walk,
+    );
+    for cell_y in 0..rows {
+        for cell_x in 0..width {
+            let top = pixels.get(cell_x, cell_y * 2).unwrap_or(paper).color();
+            let bottom = pixels.get(cell_x, cell_y * 2 + 1).unwrap_or(paper).color();
+            canvas.paint(x + cell_x, y + cell_y, '▀', top, bottom, false);
+        }
+    }
 }
 
 fn map_pet_color(ch: char, palette: &super::sprites::Palette, sick: bool) -> Option<Rgb> {

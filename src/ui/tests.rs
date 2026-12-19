@@ -7,7 +7,11 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::*;
 use crate::app::App;
-use crate::game::{DeathCause, Game, Species, Stage};
+use crate::game::rewards::{RewardSource, item_for, source_for};
+use crate::game::wardrobe::{
+    Finish, TRINKET_COUNT, TrinketDesign, TrinketId, TrinketSlot, catalog,
+};
+use crate::game::{DeathCause, Game, Species, SpriteSet, Stage};
 use crate::store::Store;
 
 static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
@@ -89,6 +93,7 @@ fn name_screen_shows_the_prompt_and_default_generation() {
     assert_eq!(canvas.cells().len(), 80 * 24);
     assert!(text.contains("TERMAGOTCHI"));
     assert!(text.contains("Name your pet (Enter for "));
+    assert!(text.contains(&format!("{}_", app.name_suggestions[0])));
     assert!(text.contains("Generation 1 - your first egg."));
     assert!(text.contains("Model:"));
     assert!(text.contains("Ideas:"));
@@ -361,7 +366,7 @@ fn compact_status_bar_temporarily_shows_the_latest_message() {
     let message = app.messages().back().cloned().expect("action message");
     let with_toast = screen_text(&render(&app, 50, 13));
     assert!(with_toast.contains("Badge unlocked"));
-    app.tick(3.1, 100);
+    app.toasts.clear();
     let text = screen_text(&render(&app, 50, 13));
     assert!(text.contains(&message));
 }
@@ -466,6 +471,7 @@ fn journal_screen_shows_badges_progress_and_tabs() {
     assert!(text.contains("Share a meal with your"));
     assert!(text.contains("companion."));
     assert!(text.contains("Next ★ at 25"));
+    assert!(text.contains("Next reward: ♪ Gilded Party Vest"));
     assert!(text.contains("CARE · 1 OF 3 EARNED"));
     assert!(text.contains("Select"));
     assert!(text.contains("Close"));
@@ -580,11 +586,13 @@ fn journal_wishes_show_progress_rewards_and_gentle_copy() {
     assert!(text.contains("Share 3 meals with your"));
     assert!(text.contains("companion."));
     assert!(text.contains("+15 XP when complete"));
+    let wish_one = reward_label(RewardSource::WishStage { threshold: 1 });
+    assert!(text.contains(&format!("Wish 1 reward: {wish_one}")));
     assert!(text.contains("No timers, no streaks."));
     assert!(text.contains("wait for you."));
     assert!(text.contains("Wish 2 of 3"));
     assert!(text.contains("Wishes"));
-    assert!(text.contains("1-4"));
+    assert!(text.contains("1-5"));
 
     let compact = screen_text(&render(&app, 50, 13));
     assert!(compact.contains("Catch 5 stars"));
@@ -592,7 +600,446 @@ fn journal_wishes_show_progress_rewards_and_gentle_copy() {
     assert!(compact.contains("2/3"));
     assert!(compact.contains("No timers. Wishes wait for you."));
     assert!(compact.contains("+15 XP"));
+    assert!(compact.contains(&format!("Wish 1 reward: {wish_one}")));
     assert!(!compact.contains("Terminal too small"));
+
+    app.journal.stats.wishes_done = 5;
+    let at_five = screen_text(&render(&app, 80, 24));
+    let wish_fifteen = reward_label(RewardSource::WishStage { threshold: 15 });
+    assert!(at_five.contains(&format!("Wish 15 reward: {wish_fifteen}")));
+    app.journal.stats.wishes_done = 100;
+    let done = screen_text(&render(&app, 80, 24));
+    assert!(!done.contains("Wish 15 reward:"), "{done}");
+    assert!(!done.contains("Next reward:"), "{done}");
+}
+
+#[test]
+fn journal_closet_shows_collection_preview_and_equips() {
+    let (_dir, store) = temp_store();
+    let mut app = loaded_app(&store, &child_game(), 100);
+    app.journal.record_care(crate::game::Action::Meal);
+    app.journal.refresh();
+    app.toasts.clear();
+
+    press(&mut app, KeyCode::Char('j'), 100);
+    press(&mut app, KeyCode::Char('5'), 100);
+    let full = render(&app, 80, 24);
+    let text = screen_text(&full);
+    assert!(text.contains("POCKET JOURNAL"), "{text}");
+    assert!(text.contains("Closet"), "{text}");
+    assert!(
+        text.contains(&format!("TRINKET CLOSET · 1/{TRINKET_COUNT}")),
+        "{text}"
+    );
+    assert!(text.contains("HEADWEAR"), "{text}");
+    assert!(text.contains("Gilded Star Cap"), "{text}");
+    assert!(text.contains("Star Cap"), "{text}");
+    assert!(
+        text.contains("HEAD · Worn now · Enter to take off")
+            || text.contains("Head · Worn now · Enter to take off"),
+        "{text}"
+    );
+    assert!(text.contains("A night-blue cap stitched"), "{text}");
+    assert!(
+        pixel_cell_count(&full) > 200,
+        "the closet preview should draw a pixel-art companion"
+    );
+
+    press(&mut app, KeyCode::Enter, 100);
+    assert_eq!(app.journal.wardrobe.equipped_in(TrinketSlot::Head), None);
+    let taken_off = screen_text(&render(&app, 80, 24));
+    assert!(
+        taken_off.contains("Head · Owned · Enter to wear"),
+        "{taken_off}"
+    );
+
+    app.journal_view.trinket = TrinketId::BerryBib.catalog_index();
+    let locked = screen_text(&render(&app, 80, 24));
+    assert!(locked.contains("OUTFITS"), "{locked}");
+    assert!(locked.contains("Berry Bib"), "{locked}");
+    assert!(locked.contains("Outfit · Locked"), "{locked}");
+    assert!(!locked.contains("milestone"), "{locked}");
+    let requirement = source_for(TrinketId::BerryBib)
+        .expect("Berry Bib source")
+        .requirement();
+    let requirement_start: String = requirement.chars().take(14).collect();
+    assert!(locked.contains(&requirement_start), "{locked}");
+    press(&mut app, KeyCode::Enter, 100);
+    assert_eq!(app.journal.wardrobe.equipped_in(TrinketSlot::Outfit), None);
+
+    app.journal_view.trinket = 2;
+    let accessories = screen_text(&render(&app, 80, 24));
+    assert!(accessories.contains("ACCESSORIES"), "{accessories}");
+    assert!(accessories.contains("Winner's Rosette"), "{accessories}");
+    assert!(accessories.contains("Accessory · Locked"), "{accessories}");
+    assert!(!accessories.contains("milestone"), "{accessories}");
+
+    app.journal_view.trinket = 0;
+    press(&mut app, KeyCode::Char('5'), 100);
+    let compact = screen_text(&render(&app, 50, 13));
+    assert!(compact.contains("JOURNAL"), "{compact}");
+    assert!(compact.contains("Closet"), "{compact}");
+    assert!(
+        compact.contains(&format!("TRINKET CLOSET · 1/{TRINKET_COUNT}")),
+        "{compact}"
+    );
+    assert!(compact.contains("Star Cap"), "{compact}");
+    assert!(compact.contains("OWNED"), "{compact}");
+    assert!(
+        compact.contains(&format!("1/{TRINKET_COUNT} owned")),
+        "{compact}"
+    );
+    assert!(
+        compact.contains("Select") && compact.contains("Close"),
+        "{compact}"
+    );
+    assert!(compact.contains("1-5"), "{compact}");
+    assert!(!compact.contains("Terminal too small"), "{compact}");
+}
+
+fn reward_label(source: RewardSource) -> String {
+    let def = item_for(source).expect("mapped reward").def();
+    format!("{} {}", def.emblem, def.name)
+}
+
+fn red_dot_count(canvas: &Canvas) -> usize {
+    canvas
+        .cells()
+        .iter()
+        .filter(|cell| {
+            cell.ch == '●'
+                && cell.fg
+                    == crossterm::style::Color::Rgb {
+                        r: 0xFF,
+                        g: 0x4D,
+                        b: 0x5E,
+                    }
+        })
+        .count()
+}
+
+#[test]
+fn unseen_trinkets_show_red_dots_until_highlighted() {
+    let (_dir, store) = temp_store();
+    let mut app = loaded_app(&store, &child_game(), 100);
+    app.journal.record_care(crate::game::Action::Meal);
+    app.journal.refresh();
+    // Classic Dewdrop maps to the classic Bubble Crown, right below Star Cap.
+    let look = crate::game::journal::look_index(Species::Dewdrop, 0).expect("look");
+    app.journal.stats.looks_seen |= 1 << look;
+    assert_eq!(
+        source_for(TrinketId::BubbleCrown),
+        Some(RewardSource::Look {
+            species: Species::Dewdrop,
+            palette: 0
+        })
+    );
+    app.toasts.clear();
+
+    press(&mut app, KeyCode::Char('j'), 100);
+    assert_eq!(
+        red_dot_count(&render(&app, 80, 24)),
+        1,
+        "the Closet tab hints at unseen items before it is opened"
+    );
+
+    press(&mut app, KeyCode::Char('5'), 100);
+    assert!(!app.journal.is_trinket_unseen(TrinketId::StarCap));
+    assert!(app.journal.is_trinket_unseen(TrinketId::BubbleCrown));
+    let closet = render(&app, 80, 24);
+    assert_eq!(
+        red_dot_count(&closet),
+        2,
+        "the Closet tab and untouched Bubble Crown row keep dots"
+    );
+    assert!(screen_text(&closet).contains("Bubble Crown"));
+    assert_eq!(
+        red_dot_count(&render(&app, 50, 13)),
+        1,
+        "compact layout still hints through the Closet tab"
+    );
+
+    press(&mut app, KeyCode::Down, 100);
+    assert_eq!(
+        app.journal_view.trinket,
+        TrinketId::BubbleCrown.catalog_index()
+    );
+    assert!(!app.journal.has_unseen_trinkets());
+    assert_eq!(red_dot_count(&render(&app, 80, 24)), 0);
+    assert_eq!(red_dot_count(&render(&app, 50, 13)), 0);
+
+    let crate::store::LoadOutcome::Loaded(saved) = store.load() else {
+        panic!("saved closet should reload");
+    };
+    assert!(saved.journal.unseen_trinkets().is_empty());
+    assert_eq!(saved.journal.owned_count(), 2);
+}
+
+#[test]
+fn every_trinket_overlay_renders_on_every_growth_stage_and_family() {
+    let models = crate::custom::ModelLibrary::default();
+    let preview = |game: &Game, worn: &[Option<TrinketId>; 3]| {
+        let mut canvas = Canvas::new(27, 12);
+        scene::draw_pet_preview(&mut canvas, 0, 0, 27, 12, game, &models, worn);
+        canvas
+    };
+    for stage in [
+        Stage::Baby,
+        Stage::Child,
+        Stage::Teen,
+        Stage::Adult,
+        Stage::Elder,
+    ] {
+        for set in SpriteSet::ALL {
+            let mut game = child_game();
+            game.stage = stage;
+            game.species = Species::Dewdrop;
+            game.set_sprite_set(set);
+            let bare = preview(&game, &[None, None, None]);
+            for def in catalog() {
+                let mut worn = [None, None, None];
+                worn[def.slot.index()] = Some(def.id);
+                let dressed = preview(&game, &worn);
+                assert_ne!(
+                    bare.cells(),
+                    dressed.cells(),
+                    "{} should be visible on {stage:?} {set:?}",
+                    def.name
+                );
+            }
+        }
+    }
+
+    let mut egg = child_game();
+    egg.stage = Stage::Egg;
+    let hat = [Some(TrinketId::StarCap), None, None];
+    assert_eq!(
+        preview(&egg, &[None, None, None]).cells(),
+        preview(&egg, &hat).cells(),
+        "eggs do not wear trinkets"
+    );
+}
+
+#[test]
+fn task_pages_preview_fixed_task_rewards_regardless_of_other_completions() {
+    let (_dir, store) = temp_store();
+    let mut app = loaded_app(&store, &child_game(), 100);
+    app.journal.record_care(crate::game::Action::Meal);
+    app.journal.refresh();
+    app.toasts.clear();
+
+    let next_tier = RewardSource::Badge {
+        badge: "meals",
+        tier: 1,
+    };
+    let next_tier_label = reward_label(next_tier);
+    let look = RewardSource::Look {
+        species: Species::Dewdrop,
+        palette: 0,
+    };
+    let look_label = reward_label(look);
+    assert_eq!(item_for(next_tier).unwrap().def().name, "Gilded Party Vest");
+
+    press(&mut app, KeyCode::Char('j'), 100);
+    let badge = screen_text(&render(&app, 80, 24));
+    assert!(badge.contains("CARE · 1 OF 3 EARNED"), "{badge}");
+    assert!(
+        badge.contains(&format!("Next reward: {next_tier_label}")),
+        "{badge}"
+    );
+    assert!(badge.contains("Next ★ at 25"), "{badge}");
+
+    press(&mut app, KeyCode::Char('2'), 100);
+    let guide = screen_text(&render(&app, 80, 24));
+    assert!(guide.contains("Not yet discovered"), "{guide}");
+    assert!(
+        guide.contains(&format!("Next reward: {look_label}")),
+        "{guide}"
+    );
+
+    // Completing an unrelated badge does not shift either preview.
+    app.journal.stats.cleans = 1;
+    app.journal.refresh();
+    press(&mut app, KeyCode::Char('1'), 100);
+    let badge_after = screen_text(&render(&app, 80, 24));
+    assert!(
+        badge_after.contains(&format!("Next reward: {next_tier_label}")),
+        "{badge_after}"
+    );
+    press(&mut app, KeyCode::Char('2'), 100);
+    let guide_after = screen_text(&render(&app, 80, 24));
+    assert!(
+        guide_after.contains(&format!("Next reward: {look_label}")),
+        "{guide_after}"
+    );
+}
+
+#[test]
+fn reward_thumbnails_render_every_design_and_finish() {
+    let thumbnail = |id: TrinketId| {
+        let mut canvas = Canvas::new(25, 5);
+        canvas.fill_rect(0, 0, 25, 5, ' ', theme::INK, theme::PAPER);
+        super::journal::draw_reward_thumbnail(&mut canvas, 12, 1, id);
+        canvas
+    };
+    for design in TrinketDesign::ALL {
+        let classic = thumbnail(TrinketId::classic(design));
+        assert!(
+            pixel_cell_count(&classic) >= 8,
+            "{design:?} thumbnail should draw visible pixels"
+        );
+        for finish in Finish::ALL.into_iter().skip(1) {
+            let variant = thumbnail(TrinketId::new(design, finish));
+            assert_ne!(
+                classic.cells(),
+                variant.cells(),
+                "{design:?} {finish:?} should look different from classic"
+            );
+        }
+    }
+}
+
+#[test]
+fn task_reward_previews_show_the_item_above_the_reward_text() {
+    let (_dir, store) = temp_store();
+    let mut app = loaded_app(&store, &child_game(), 100);
+    app.journal.record_care(crate::game::Action::Meal);
+    app.journal.refresh();
+    app.toasts.clear();
+    press(&mut app, KeyCode::Char('j'), 100);
+
+    let badge_reward = reward_label(RewardSource::Badge {
+        badge: "meals",
+        tier: 1,
+    });
+    let look_reward = reward_label(RewardSource::Look {
+        species: Species::Dewdrop,
+        palette: 0,
+    });
+    let wish_reward = reward_label(RewardSource::WishStage { threshold: 1 });
+
+    for (w, h) in [(80, 24), (100, 28), (72, 20)] {
+        let canvas = render(&app, w, h);
+        let text = screen_text(&canvas);
+        assert!(
+            text.contains(&format!("Next reward: {badge_reward}")),
+            "{w}x{h}\n{text}"
+        );
+        assert!(text.contains("Next ★ at 25"), "{w}x{h}\n{text}");
+        assert!(
+            pixel_cell_count(&canvas) > 20,
+            "{w}x{h} should draw the reward item preview"
+        );
+        assert!(!text.contains("Terminal too small"), "{w}x{h}");
+    }
+    let standard = screen_text(&render(&app, 80, 24));
+    assert!(
+        standard.contains("A full tummy makes a happy"),
+        "{standard}"
+    );
+    assert!(standard.contains("meadow."), "{standard}");
+
+    press(&mut app, KeyCode::Char('2'), 100);
+    let guide = render(&app, 80, 24);
+    let guide_text = screen_text(&guide);
+    assert!(
+        guide_text.contains(&format!("Next reward: {look_reward}")),
+        "{guide_text}"
+    );
+    assert!(pixel_cell_count(&guide) > 20);
+    let tight_guide = screen_text(&render(&app, 72, 20));
+    assert!(tight_guide.contains("? Classic Dewdrop"), "{tight_guide}");
+    assert!(
+        tight_guide.contains(&format!("Next reward: {look_reward}")),
+        "{tight_guide}"
+    );
+
+    press(&mut app, KeyCode::Char('4'), 100);
+    let wish = render(&app, 80, 24);
+    let wish_text = screen_text(&wish);
+    assert!(
+        wish_text.contains(&format!("Wish 1 reward: {wish_reward}")),
+        "{wish_text}"
+    );
+    assert!(pixel_cell_count(&wish) > 20);
+    let tight_wish = render(&app, 72, 20);
+    assert!(pixel_cell_count(&tight_wish) > 20);
+    let tight_wish_text = screen_text(&tight_wish);
+    assert!(
+        tight_wish_text.contains("Wish 1 reward:"),
+        "{tight_wish_text}"
+    );
+
+    let compact = screen_text(&render(&app, 50, 13));
+    assert!(
+        compact.contains(&format!("Wish 1 reward: {wish_reward}")),
+        "{compact}"
+    );
+    assert!(!compact.contains("Terminal too small"), "{compact}");
+}
+
+#[test]
+fn task_detail_pages_preview_only_when_a_task_can_advance() {
+    let (_dir, store) = temp_store();
+    let mut app = loaded_app(&store, &child_game(), 100);
+    app.journal.record_care(crate::game::Action::Meal);
+    app.journal.refresh();
+    app.toasts.clear();
+    let badge_reward = reward_label(RewardSource::Badge {
+        badge: "meals",
+        tier: 1,
+    });
+    let look_reward = reward_label(RewardSource::Look {
+        species: Species::Dewdrop,
+        palette: 0,
+    });
+    let wish_reward = reward_label(RewardSource::WishStage { threshold: 1 });
+
+    press(&mut app, KeyCode::Char('j'), 100);
+    let badge = screen_text(&render(&app, 80, 24));
+    assert!(
+        badge.contains(&format!("Next reward: {badge_reward}")),
+        "{badge}"
+    );
+    assert!(badge.contains("Next ★ at 25"), "{badge}");
+
+    let badge_compact = screen_text(&render(&app, 50, 13));
+    assert!(
+        badge_compact.contains(&format!("Next reward: {badge_reward}")),
+        "{badge_compact}"
+    );
+
+    press(&mut app, KeyCode::Char('2'), 100);
+    let guide = screen_text(&render(&app, 80, 24));
+    assert!(
+        guide.contains(&format!("Next reward: {look_reward}")),
+        "{guide}"
+    );
+    assert!(guide.contains("Not yet discovered"), "{guide}");
+
+    press(&mut app, KeyCode::Char('4'), 100);
+    let wish = screen_text(&render(&app, 80, 24));
+    assert!(
+        wish.contains(&format!("Wish 1 reward: {wish_reward}")),
+        "{wish}"
+    );
+    app.journal.stats.wishes_done = 100;
+    let no_wish_rewards = screen_text(&render(&app, 80, 24));
+    assert!(
+        !no_wish_rewards.contains("Wish 1 reward:"),
+        "{no_wish_rewards}"
+    );
+    assert!(
+        !no_wish_rewards.contains("trinkets collected"),
+        "{no_wish_rewards}"
+    );
+
+    app.journal.stats.meals = 100;
+    app.journal.refresh();
+    press(&mut app, KeyCode::Char('1'), 100);
+    let complete = screen_text(&render(&app, 80, 24));
+    assert!(complete.contains("ALL TIERS EARNED"), "{complete}");
+    assert!(!complete.contains("Next reward:"), "{complete}");
 }
 
 #[test]
@@ -788,7 +1235,7 @@ fn journal_renders_at_the_full_layout_threshold() {
     let (_dir, store) = temp_store();
     let mut app = loaded_app(&store, &child_game(), 100);
     press(&mut app, KeyCode::Char('j'), 100);
-    for key in ['1', '2', '3', '4'] {
+    for key in ['1', '2', '3', '4', '5'] {
         press(&mut app, KeyCode::Char(key), 100);
         let text = screen_text(&render(&app, 72, 20));
         assert!(text.contains("POCKET JOURNAL"), "{text}");
@@ -882,7 +1329,7 @@ fn journal_gets_shell_chrome_on_large_terminals_and_themed_pages_below_that() {
         large.contains("Select") && large.contains("Close"),
         "{large}"
     );
-    for key in ['1', '2', '3', '4'] {
+    for key in ['1', '2', '3', '4', '5'] {
         press(&mut app, KeyCode::Char(key), 100);
         let text = screen_text(&render(&app, 100, 28));
         assert_eq!(text.matches("POCKET JOURNAL").count(), 1, "{text}");
@@ -949,7 +1396,7 @@ fn every_skin_renders_main_and_every_journal_tab_across_layout_tiers() {
             assert!(main.contains("Meal"), "{skin:?} {width}x{height}");
 
             press(&mut app, KeyCode::Char('j'), 100);
-            for key in ['1', '2', '3', '4'] {
+            for key in ['1', '2', '3', '4', '5'] {
                 press(&mut app, KeyCode::Char(key), 100);
                 let text = screen_text(&render(&app, width, height));
                 assert!(
