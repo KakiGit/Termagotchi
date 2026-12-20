@@ -12,8 +12,6 @@ Cell rasterization, fonts, ribbon art, and ffmpeg encoding come from the shared
 from __future__ import annotations
 
 import argparse
-import shutil
-import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -27,6 +25,7 @@ from termrec import (
     RibbonSpec,
     TimedRibbon,
     contact_sheet,
+    encode_gif,
     load_capture,
     make_schedule,
 )
@@ -297,53 +296,7 @@ class Compositor(BaseCompositor):
         return image.convert("RGB")
 
 
-# ── Encoding / previews ────────────────────────────────────────────────────
-def encode_gif(comp: Compositor, out: Path, max_colors: int = 256) -> None:
-    """Encode crisp pixel art with flat (non-dithered) palette mapping.
-
-    Error diffusion adds shimmer to the static patterned shell and bloats the
-    GIF by several megabytes, while flat mapping keeps the terminal art sharp.
-    """
-    ffmpeg = shutil.which("ffmpeg")
-    if not ffmpeg:
-        raise SystemExit("ffmpeg is required to encode the GIF")
-    filters = (
-        "[0:v]split[a][b];"
-        f"[a]palettegen=max_colors={max_colors}:stats_mode=full:reserve_transparent=0[p];"
-        "[b][p]paletteuse=dither=none:diff_mode=rectangle"
-    )
-    cmd = [
-        ffmpeg,
-        "-y",
-        "-loglevel",
-        "error",
-        "-f",
-        "rawvideo",
-        "-pix_fmt",
-        "rgb24",
-        "-s",
-        f"{comp.width}x{comp.height}",
-        "-r",
-        str(comp.fps),
-        "-i",
-        "-",
-        "-filter_complex",
-        filters,
-        "-loop",
-        "0",
-        str(out),
-    ]
-    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
-    assert proc.stdin is not None
-    try:
-        for index in range(comp.total):
-            proc.stdin.write(comp.frame_bytes(index))
-    finally:
-        proc.stdin.close()
-    if proc.wait() != 0:
-        raise SystemExit(f"ffmpeg exited with status {proc.returncode}")
-
-
+# ── Previews ───────────────────────────────────────────────────────────────
 def save_previews(comp: Compositor, out_dir: Path) -> list[Path]:
     out_dir.mkdir(parents=True, exist_ok=True)
     marks = comp.marks
@@ -389,6 +342,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--preview-dir", type=Path, default=DEFAULT_PREVIEW)
     parser.add_argument("--preview", action="store_true", help="only save QA frames; skip GIF encode")
     parser.add_argument("--max-colors", type=int, default=256)
+    parser.add_argument("--dither", default="none", help="ffmpeg paletteuse dither mode (default: none)")
     args = parser.parse_args(argv)
 
     comp = Compositor(load_capture(args.frames_dir))
@@ -413,7 +367,7 @@ def main(argv: list[str]) -> int:
     if args.preview:
         return 0
 
-    encode_gif(comp, args.out, args.max_colors)
+    encode_gif(comp, args.out, args.max_colors, dither=args.dither)
     size_mb = args.out.stat().st_size / (1024 * 1024)
     print(f"wrote {args.out} ({size_mb:.2f} MiB)")
     return 0
