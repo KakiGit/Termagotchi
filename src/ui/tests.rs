@@ -1698,20 +1698,20 @@ fn farewell_ceremony_leads_into_the_remembering_screen() {
     assert!(text.contains("A quiet farewell in the meadow"), "{text}");
     assert!(pixel_cell_count(&ceremony) > 200);
 
-    app.tick(0.55, 101);
+    app.tick(1.0, 101);
     let shining = screen_text(&render(&app, 100, 28));
     assert!(shining.contains("Mochi is shining"), "{shining}");
     assert!(shining.contains("any key to skip"), "{shining}");
 
-    app.tick(0.7, 102);
+    app.tick(1.5, 102);
     let breaking = screen_text(&render(&app, 100, 28));
     assert!(breaking.contains("Breaking into light"), "{breaking}");
 
-    app.tick(0.8, 103);
+    app.tick(1.8, 103);
     let flying = screen_text(&render(&app, 100, 28));
     assert!(flying.contains("Flying to Aries"), "{flying}");
 
-    app.tick(0.8, 104);
+    app.tick(1.8, 104);
     let landing = screen_text(&render(&app, 100, 28));
     assert!(landing.contains("A new star in Aries"), "{landing}");
 

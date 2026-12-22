@@ -1638,7 +1638,7 @@ fn farewell_lights_a_star_and_its_ceremony_finishes_on_its_own() {
 
     app.tick(0.5, 100);
     assert!(app.star_ceremony.is_some());
-    app.tick(4.0, 104);
+    app.tick(8.0, 104);
     assert!(app.star_ceremony.is_none());
     press(&mut app, KeyCode::Char('n'), 104);
     assert_eq!(
@@ -1713,7 +1713,11 @@ fn debug_newgen_continues_after_the_ceremony_hold_finishes() {
     assert_eq!(app.mode(), Mode::Dead, "the ceremony is still playing");
     assert!(app.star_ceremony.is_some());
 
-    app.tick(4.0, 105);
+    app.tick(6.0, 107);
+    assert_eq!(app.mode(), Mode::Dead, "the slower hold is still playing");
+    assert!(app.star_ceremony.is_some());
+
+    app.tick(2.0, 109);
     assert_eq!(app.mode(), Mode::NameEntry);
     assert_eq!(app.name_generation, 2);
     assert_eq!(app.journal.keepsakes.len(), 1);

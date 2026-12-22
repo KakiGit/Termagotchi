@@ -20,11 +20,11 @@ use super::scene::map_pet_color;
 use super::sprites::{PetSprite, sprite_for};
 use super::{Canvas, theme};
 
-const STAND_END: f64 = 0.35;
-const SHINE_END: f64 = 0.95;
-const SHATTER_END: f64 = 1.8;
-const FLIGHT_END: f64 = 2.8;
-const LAND_END: f64 = 3.4;
+const STAND_END: f64 = 0.7;
+const SHINE_END: f64 = 1.9;
+const SHATTER_END: f64 = 3.6;
+const FLIGHT_END: f64 = 5.6;
+const LAND_END: f64 = 6.8;
 const STAR_RING: Rgb = Rgb::hex(0xFFE6AE);
 const SHARD_TRAIL_SECS: f64 = 0.028;
 
@@ -38,7 +38,7 @@ const FLOWER_ROSE: Rgb = Rgb::hex(0xE9A0BC);
 const SHADOW: Rgb = Rgb::hex(0x0C1C27);
 
 pub(crate) const fn duration(calm: bool) -> f64 {
-    if calm { 2.2 } else { 4.0 }
+    if calm { 2.2 } else { 8.0 }
 }
 
 fn meadow_horizon(pixel_h: i32) -> i32 {
