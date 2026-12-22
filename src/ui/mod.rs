@@ -1,13 +1,16 @@
 mod art;
+mod constellations;
 mod debug;
 mod fit;
 mod frame;
 mod journal;
+mod journal_signs;
 mod pixel;
 mod result;
 mod scene;
 mod skin;
 mod sprites;
+mod star_ceremony;
 mod studio;
 mod theme;
 mod trinkets;
@@ -97,7 +100,7 @@ pub fn render_into(app: &App, canvas: &mut Canvas, graphics: &mut EngineGraphics
         Mode::Recover => draw_recover(canvas, app),
         Mode::Dead => draw_dead(canvas, app, color, graphics),
         Mode::Studio => studio::draw_studio(canvas, app, color, graphics),
-        Mode::Journal => journal::draw_journal(canvas, app),
+        Mode::Journal => journal::draw_journal(canvas, app, graphics),
     }
 }
 
@@ -164,10 +167,14 @@ pub(crate) fn style_picker_skin_at(
     )
 }
 
-fn reduced_motion() -> bool {
+pub(crate) fn reduced_motion() -> bool {
     ["TERMAGOTCHI_REDUCED_MOTION", "NO_MOTION"]
         .iter()
         .any(|name| env::var_os(name).is_some_and(|value| !value.is_empty()))
+}
+
+pub(crate) fn star_ceremony_duration(calm: bool) -> f64 {
+    star_ceremony::duration(calm)
 }
 
 fn compact_layout(canvas: &Canvas) -> bool {
@@ -181,7 +188,7 @@ fn draw_below_confirm(canvas: &mut Canvas, app: &App, color: bool, graphics: &mu
         Mode::Recover => draw_recover(canvas, app),
         Mode::Help => draw_help(canvas),
         Mode::Studio => studio::draw_studio(canvas, app, color, graphics),
-        Mode::Journal => journal::draw_journal(canvas, app),
+        Mode::Journal => journal::draw_journal(canvas, app, graphics),
         Mode::MiniResult => result::draw_result(canvas, app, color, graphics),
         _ => draw_main(canvas, app, color, graphics),
     }
@@ -525,6 +532,7 @@ fn draw_main_classic(canvas: &mut Canvas, app: &App, color: bool, graphics: &mut
         app.anim_time,
         app.wander_time,
         app.night,
+        app.sky_constellation(),
         app.effect,
         bubble.as_deref(),
         color,
@@ -638,6 +646,7 @@ fn draw_name_entry_full(
         0.0,
         None,
         None,
+        None,
         color,
         reduced_motion(),
     );
@@ -723,6 +732,7 @@ fn draw_name_entry_compact(
         app.anim_time,
         app.anim_time,
         0.0,
+        None,
         None,
         None,
         color,
@@ -1321,6 +1331,10 @@ fn draw_mini_tip_compact(canvas: &mut Canvas, y: i32) {
 }
 
 fn draw_dead(canvas: &mut Canvas, app: &App, color: bool, graphics: &mut EngineGraphics) {
+    if let Some(ceremony) = app.star_ceremony.as_ref() {
+        star_ceremony::draw(canvas, app, color, graphics, ceremony);
+        return;
+    }
     let full = canvas.width() >= 72 && canvas.height() >= 22;
     if full {
         draw_dead_full(canvas, app, color, graphics);
@@ -1345,6 +1359,7 @@ fn draw_dead_full(canvas: &mut Canvas, app: &App, color: bool, graphics: &mut En
         app.anim_time,
         app.wander_time,
         1.0,
+        app.sky_constellation(),
         app.effect,
         None,
         color,
@@ -1499,6 +1514,7 @@ fn draw_dead_compact(canvas: &mut Canvas, app: &App, color: bool, graphics: &mut
         app.anim_time,
         app.wander_time,
         1.0,
+        app.sky_constellation(),
         app.effect,
         None,
         color,

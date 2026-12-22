@@ -275,6 +275,7 @@ pub(crate) fn draw_main_frame(
         app.anim_time,
         app.wander_time,
         app.night,
+        app.sky_constellation(),
         app.effect,
         bubble.as_deref(),
         skin.art_primary,
@@ -808,12 +809,28 @@ pub(crate) fn draw_journal_shell(
     canvas.fill_rect(0, h - 1, w, 1, ' ', skin.ink, skin.shell_lo);
     canvas.paint(0, h - 1, '╰', skin.border, skin.shell_lo, false);
     canvas.paint(w - 1, h - 1, '╯', skin.border, skin.shell_lo, false);
-    let items = [
+    let mut items = vec![
         ("↑↓", "Select"),
         ("←→", "Tabs"),
-        ("1-5", "Jump"),
+        ("1-6", "Jump"),
         ("Esc", "Close"),
     ];
+    if app.journal_view.tab == crate::app::JournalTab::Signs {
+        items.insert(1, ("Enter", "Pin sky"));
+    }
+    let measure = |items: &[(&str, &str)]| -> i32 {
+        let widths: Vec<i32> = items
+            .iter()
+            .map(|(key, label)| key.chars().count() as i32 + 2 + 1 + label.chars().count() as i32)
+            .collect();
+        widths.iter().sum::<i32>() + 2 * (items.len() as i32 - 1)
+    };
+    if measure(&items) > w - 2 {
+        items.retain(|(key, _)| *key != "1-6");
+    }
+    if measure(&items) > w - 2 {
+        items.retain(|(key, _)| *key != "←→");
+    }
     let widths: Vec<i32> = items
         .iter()
         .map(|(key, label)| key.chars().count() as i32 + 2 + 1 + label.chars().count() as i32)

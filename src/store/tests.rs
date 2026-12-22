@@ -433,3 +433,66 @@ fn custom_model_round_trips_with_its_builtin_fallback() {
         None
     );
 }
+
+#[test]
+fn star_sign_progress_pin_and_keepsake_placement_round_trip() {
+    use crate::game::star_signs::StarSign;
+
+    let mut journal = Journal::new();
+    for generation in 1..=4 {
+        let mut memory = Game::new(&format!("Pal{generation}"), generation, generation as u64);
+        memory.alive = false;
+        memory.death = Some(crate::game::DeathCause::OldAge);
+        journal.record_event(&Event::Died(crate::game::DeathCause::OldAge), &memory);
+    }
+    assert_eq!(
+        journal.star_signs.toggle_pin(StarSign::Aries),
+        Some(StarSign::Aries)
+    );
+    let game = Game::new("Mochi", 5, 1);
+    let text = encode(&game, &journal, 55);
+    let saved = decode(&text).expect("decode");
+    assert_eq!(saved.journal.star_signs, journal.star_signs);
+    assert_eq!(saved.journal.star_signs.active(), Some(StarSign::Aries));
+    assert_eq!(saved.journal.star_signs.stars_for(StarSign::Aries), 4);
+    let kept = saved.journal.keepsakes.first().expect("keepsake");
+    assert_eq!(kept.star.expect("star label").ordinal, 4);
+}
+
+#[test]
+fn saves_without_star_keys_load_an_empty_collection() {
+    let mut journal = Journal::new();
+    let mut memory = Game::new("Pal", 1, 1);
+    memory.alive = false;
+    memory.death = Some(crate::game::DeathCause::OldAge);
+    journal.record_event(&Event::Died(crate::game::DeathCause::OldAge), &memory);
+    let game = Game::new("Mochi", 2, 1);
+    let text = encode(&game, &journal, 55);
+    let (_, body) = text.split_once('\n').expect("header");
+
+    // Turn the save into the original v5 shape: no star keys at all.
+    let mut old_body = String::new();
+    for line in body.lines() {
+        if line.starts_with("j_star_") || line.starts_with("j_keepsake_stars=") {
+            continue;
+        }
+        old_body.push_str(line);
+        old_body.push('\n');
+    }
+    let saved = decode(&reseal(old_body)).expect("old save still loads");
+    assert_eq!(saved.journal.star_signs.total_stars(), 0);
+    assert_eq!(saved.journal.star_signs.active(), None);
+    assert_eq!(saved.journal.keepsakes.len(), 1);
+    assert!(saved.journal.keepsakes[0].star.is_none());
+}
+
+#[test]
+fn malformed_star_progress_is_rejected() {
+    let game = Game::new("Mochi", 1, 1);
+    let text = encode(&game, &Journal::new(), 55);
+    let (_, body) = text.split_once('\n').expect("header");
+    let broken = body.replace("j_star_lit=0,0,0,0,0,0,0,0,0,0,0,0", "j_star_lit=1,2,3");
+    assert!(decode(&reseal(broken)).is_err());
+    let broken = body.replace("j_star_active=-", "j_star_active=ophiuchus");
+    assert!(decode(&reseal(broken)).is_err());
+}

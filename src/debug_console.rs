@@ -309,7 +309,7 @@ species <none|dewdrop|spark|pebble>  sick/asleep <on|off>\n\
 stats: satiety(sat) happiness(hap) energy(eng) hygiene(hyg)\n\
        health(hp) bond(bnd) discipline(dis) weight(wt) illness(ill)\n\
 use: <stat> <value>, fill, age <seconds>, status, set <key> <value>\n\
-newgen opens name picking for the next generation; tab completes commands and values";
+newgen passes this companion away and starts the next generation; tab completes commands and values";
 
 pub(crate) fn execute(line: &str, game: &mut Game) -> String {
     let parts: Vec<&str> = line.split_whitespace().collect();
@@ -346,12 +346,12 @@ pub(crate) fn execute(line: &str, game: &mut Game) -> String {
         },
         ["age", rest @ ..] => set_age(game, rest),
         ["status"] => status_line(game),
-        ["newgen" | "nextgen" | "generation"] => {
-            format!(
-                "starting generation {}...",
-                game.generation.saturating_add(1)
-            )
-        }
+        ["newgen" | "nextgen" | "generation"] => format!(
+            "farewell to {} (generation {}); generation {} comes after the ceremony",
+            game.name,
+            game.generation,
+            game.generation.saturating_add(1)
+        ),
         [stat, rest @ ..] if normalize_stat(stat).is_some() => {
             set_stat(normalize_stat(stat).unwrap_or(stat), rest, game)
         }
@@ -563,7 +563,13 @@ mod tests {
         assert!(help.contains("energy(eng)") && help.contains("illness(ill)"));
         assert!(help.contains("newgen"));
         assert!(execute("unknown", &mut game).contains("unknown command"));
-        assert!(execute("newgen", &mut game).contains("generation 2"));
+        let reply = execute("newgen", &mut game);
+        assert!(reply.contains("farewell to"), "{reply}");
+        assert!(reply.contains("generation 2"), "{reply}");
+        assert!(
+            game.alive,
+            "App performs the farewell after the console closes"
+        );
     }
 
     #[test]

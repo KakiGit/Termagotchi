@@ -7,6 +7,7 @@
 
 use super::minigame::{MiniSummary, rating_for};
 use super::rewards::{RewardSource, item_for, rewards, source_for, source_order};
+use super::star_signs::{KeepsakeStar, StarPlacement, StarSigns};
 use super::wardrobe::{TrinketId, Wardrobe};
 use super::{Action, DeathCause, Event, Game, Species, Stage};
 
@@ -518,6 +519,7 @@ pub struct Keepsake {
     pub palette: u8,
     pub age_secs: u64,
     pub death: DeathCause,
+    pub star: Option<KeepsakeStar>,
 }
 
 impl Keepsake {
@@ -571,6 +573,7 @@ pub struct Journal {
     pub stats: JournalStats,
     pub unlocked: Vec<Stamp>,
     pub keepsakes: Vec<Keepsake>,
+    pub star_signs: StarSigns,
     pub wardrobe: Wardrobe,
     pub xp: u64,
     pub wishes: [Wish; WISH_SLOTS],
@@ -591,6 +594,7 @@ impl PartialEq for Journal {
         self.stats == other.stats
             && self.unlocked == other.unlocked
             && self.keepsakes == other.keepsakes
+            && self.star_signs == other.star_signs
             && self.wardrobe == other.wardrobe
             && self.xp == other.xp
             && self.wishes == other.wishes
@@ -606,6 +610,7 @@ impl Journal {
             stats: JournalStats::default(),
             unlocked: Vec::new(),
             keepsakes: Vec::new(),
+            star_signs: StarSigns::new(),
             wardrobe: Wardrobe::new(),
             xp: 0,
             wishes: [
@@ -658,6 +663,7 @@ impl Journal {
         }
         let owned = self.owned_trinkets();
         self.wardrobe.sanitize(&owned);
+        self.star_signs.sanitize();
         self.last_level = self.hearth().level;
     }
 
@@ -697,7 +703,9 @@ impl Journal {
         self.grant_xp(xp);
     }
 
-    pub fn record_event(&mut self, event: &Event, game: &Game) {
+    /// Record a game event. A farewell returns the star it placed, so the
+    /// presentation layer can show the new star without re-deriving progress.
+    pub fn record_event(&mut self, event: &Event, game: &Game) -> Option<StarPlacement> {
         match event {
             Event::Hatched => {
                 self.stats.hatches = self.stats.hatches.saturating_add(1);
@@ -714,11 +722,14 @@ impl Journal {
                 self.grant_xp(EVOLVE_XP);
             }
             Event::Died(_) => {
-                self.push_keepsake(game);
+                let placement = self.star_signs.award(game.generation);
+                self.push_keepsake(game, placement);
                 self.grant_xp(KEEPSAKE_XP);
+                return placement;
             }
             _ => {}
         }
+        None
     }
 
     fn record_adult(&mut self, game: &Game) {
@@ -754,7 +765,7 @@ impl Journal {
         }
     }
 
-    fn push_keepsake(&mut self, game: &Game) {
+    fn push_keepsake(&mut self, game: &Game, placement: Option<StarPlacement>) {
         let Some(death) = game.death else {
             return;
         };
@@ -775,6 +786,7 @@ impl Journal {
                 palette: game.palette(),
                 age_secs: game.age.max(0.0) as u64,
                 death,
+                star: placement.map(StarPlacement::keepsake_star),
             },
         );
         self.keepsakes.truncate(KEEPSAKE_LIMIT);
@@ -1620,6 +1632,7 @@ mod tests {
                 palette: 0,
                 age_secs: 10,
                 death: DeathCause::OldAge,
+                star: None,
             })
             .collect();
         journal.stats.wishes_done = *WISH_REWARD_STAGES.last().unwrap();
@@ -1638,5 +1651,59 @@ mod tests {
         assert!(look_slot(GUIDE_LOOKS).is_none());
         assert!(look_index(Species::None, 0).is_none());
         assert!(look_index(Species::Spark, 6).is_none());
+    }
+
+    #[test]
+    fn a_farewell_lights_one_star_and_labels_its_keepsake() {
+        let mut journal = Journal::new();
+        let mut game = Game::new("Mochi", 3, 5);
+        game.alive = false;
+        game.death = Some(DeathCause::OldAge);
+        let placement = journal
+            .record_event(&Event::Died(DeathCause::OldAge), &game)
+            .expect("first star");
+        assert_eq!(placement.sign.label(), "Aries");
+        assert_eq!(placement.ordinal, 1);
+        assert!(placement.principal);
+        assert_eq!(journal.star_signs.stars_for(placement.sign), 1);
+        let star = journal.keepsakes[0]
+            .star
+            .expect("keepsake remembers its star");
+        assert_eq!(star.sign.label(), "Aries");
+        assert_eq!(star.ordinal, 1);
+        assert!(star.principal);
+
+        // Replaying the same death event must not grant another star.
+        assert!(
+            journal
+                .record_event(&Event::Died(DeathCause::OldAge), &game)
+                .is_none()
+        );
+        assert_eq!(journal.star_signs.total_stars(), 1);
+        assert_eq!(journal.keepsakes.len(), 1);
+    }
+
+    #[test]
+    fn stars_outlive_the_twelve_card_album() {
+        let mut journal = Journal::new();
+        for generation in 1..=15 {
+            let mut game = Game::new(&format!("Pal{generation}"), generation, generation as u64);
+            game.alive = false;
+            game.death = Some(DeathCause::OldAge);
+            journal.record_event(&Event::Died(DeathCause::OldAge), &game);
+        }
+        assert_eq!(journal.keepsakes.len(), KEEPSAKE_LIMIT);
+        assert_eq!(journal.star_signs.total_stars(), 15);
+        assert!(
+            journal
+                .star_signs
+                .is_complete(crate::game::star_signs::StarSign::Aries)
+        );
+        assert_eq!(
+            journal
+                .star_signs
+                .stars_for(crate::game::star_signs::StarSign::Taurus),
+            8
+        );
     }
 }

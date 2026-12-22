@@ -14,6 +14,7 @@ use crate::game::journal::{
 use crate::game::rewards::{RewardSource, item_for, source_for};
 use crate::game::wardrobe::{TRINKET_COUNT, TrinketId, TrinketSlot, catalog, grouped_trinkets};
 use crate::game::{Species, Stage, format_age};
+use termforge::EngineGraphics;
 
 const ROW_SELECTED: C = theme::rgb(0xFFF0CC);
 const EMPTY_STAR: C = theme::rgb(0xE2D5E8);
@@ -26,18 +27,21 @@ const CLOSET_INK: C = theme::rgb(0x3679AA);
 const CLOSET_BRIGHT: C = theme::rgb(0x9BD4FF);
 const CLOSET_LOCKED_BG: C = theme::rgb(0xECF2F8);
 const NEW_DOT: C = theme::rgb(0xFF4D5E);
-const TAB_LABELS: [&str; 5] = ["Badges", "Guide", "Album", "Wishes", "Closet"];
+const TAB_LABELS: [&str; 6] = ["Badges", "Guide", "Album", "Signs", "Wishes", "Closet"];
+const SIGN_SOFT: C = theme::rgb(0xDDE2FA);
+const SIGN_INK: C = theme::rgb(0x47568F);
+const SIGN_BRIGHT: C = theme::rgb(0xAAB9FF);
 
 #[derive(Debug, Clone, Copy)]
-struct Area {
-    x: i32,
-    y: i32,
-    w: i32,
-    h: i32,
+pub(super) struct Area {
+    pub(super) x: i32,
+    pub(super) y: i32,
+    pub(super) w: i32,
+    pub(super) h: i32,
 }
 
 impl Area {
-    fn inner(self) -> Area {
+    pub(super) fn inner(self) -> Area {
         Area {
             x: self.x + 1,
             y: self.y + 1,
@@ -47,7 +51,7 @@ impl Area {
     }
 }
 
-enum SideRow {
+pub(super) enum SideRow {
     Header { label: &'static str, ink: C },
     Item(usize),
 }
@@ -68,6 +72,7 @@ fn tab_palette(tab: JournalTab) -> (C, C) {
         JournalTab::Badges => (theme::GOLD_SOFT, theme::GOLD_INK),
         JournalTab::Guide => (theme::MINT_SOFT, theme::MINT_INK),
         JournalTab::Album => (theme::ROSE_SOFT, theme::ROSE_INK),
+        JournalTab::Signs => (SIGN_SOFT, SIGN_INK),
         JournalTab::Wishes => (theme::LAVENDER_SOFT, theme::LAVENDER_INK),
         JournalTab::Closet => (CLOSET_SOFT, CLOSET_INK),
     }
@@ -78,6 +83,7 @@ fn tab_bright(tab: JournalTab) -> C {
         JournalTab::Badges => theme::GOLD,
         JournalTab::Guide => theme::MINT,
         JournalTab::Album => theme::ROSE,
+        JournalTab::Signs => SIGN_BRIGHT,
         JournalTab::Wishes => theme::LAVENDER,
         JournalTab::Closet => CLOSET_BRIGHT,
     }
@@ -138,29 +144,32 @@ fn look_label(species: Species, palette: u8) -> String {
 
 // ── Shared page furniture ────────────────────────────────────────────────────
 
-pub(crate) fn draw_journal(canvas: &mut Canvas, app: &App) {
+pub(crate) fn draw_journal(canvas: &mut Canvas, app: &App, graphics: &mut EngineGraphics) {
     let (w, h) = (canvas.width(), canvas.height());
     let skin_id = app.frame_skin();
     if let Some(skin) = skin::frame(skin_id) {
         if let Some(inner) = frame::journal_shell(w, h, skin_id) {
             frame::draw_journal_shell(canvas, app, skin_id, skin, inner);
-            draw_journal_integrated(canvas, app, inner, skin.journal);
+            draw_journal_integrated(canvas, app, inner, skin.journal, graphics);
             return;
         }
         if w >= 72 && h >= 20 {
-            draw_journal_content(canvas, app, skin.journal, true);
+            draw_journal_content(canvas, app, skin.journal, true, graphics);
             return;
         }
     }
-    draw_journal_content(canvas, app, JournalPalette::classic(), false);
+    draw_journal_content(canvas, app, JournalPalette::classic(), false, graphics);
 }
 
 /// Width of the four tabs when they sit in the shell header.
 pub(crate) fn shell_tabs_width() -> i32 {
+    // The active tab is a pill; the rest are plain labels. Only the active
+    // label pays for pill padding, so six tabs stay clear of the shell title.
     TAB_LABELS
         .iter()
-        .map(|label| theme::pill_width(label))
+        .map(|label| label.chars().count() as i32)
         .sum::<i32>()
+        + 4
         + 2 * (TAB_LABELS.len() as i32 - 1)
 }
 
@@ -178,25 +187,21 @@ pub(crate) fn draw_shell_tabs(
     let mut cursor = x;
     for (index, label) in TAB_LABELS.iter().enumerate() {
         let tab = JournalTab::ORDER[index];
-        let slot = theme::pill_width(label);
+        let label_len = label.chars().count() as i32;
         let active = tab == app.journal_view.tab;
-        if active {
+        let slot = if active {
             let (bg, fg) = tab_palette(tab);
             theme::draw_pill(canvas, cursor, y, label, bg, fg, parent_bg, true);
+            label_len + 4
         } else {
-            canvas.center_on(cursor, slot, y, label, muted, parent_bg, false);
-        }
+            canvas.text_on(cursor, y, label, muted, parent_bg, false);
+            label_len
+        };
         if has_new_dot(tab, app) {
-            let label_len = label.chars().count() as i32;
             if active {
                 paint_new_dot(canvas, cursor + slot - 2, y, tab_palette(tab).0);
             } else {
-                paint_new_dot(
-                    canvas,
-                    cursor + (slot - label_len) / 2 + label_len,
-                    y,
-                    parent_bg,
-                );
+                paint_new_dot(canvas, cursor + label_len, y, parent_bg);
             }
         }
         cursor += slot + 2;
@@ -210,6 +215,7 @@ fn draw_journal_integrated(
     app: &App,
     inner: frame::Rect,
     palette: JournalPalette,
+    graphics: &mut EngineGraphics,
 ) {
     canvas.fill_rect(
         inner.x,
@@ -335,6 +341,10 @@ fn draw_journal_integrated(
             draw_album_list(canvas, app, left.inner());
             draw_album_page(canvas, app, right.inner());
         }
+        JournalTab::Signs => {
+            super::journal_signs::draw_list(canvas, app, left.inner());
+            super::journal_signs::draw_page(canvas, app, right.inner(), graphics);
+        }
         JournalTab::Wishes => {
             draw_wish_list(canvas, app, left.inner());
             draw_wish_page(canvas, app, right.inner());
@@ -346,7 +356,13 @@ fn draw_journal_integrated(
     }
 }
 
-fn draw_journal_content(canvas: &mut Canvas, app: &App, palette: JournalPalette, decorated: bool) {
+fn draw_journal_content(
+    canvas: &mut Canvas,
+    app: &App,
+    palette: JournalPalette,
+    decorated: bool,
+    graphics: &mut EngineGraphics,
+) {
     let (w, h) = (canvas.width(), canvas.height());
     let compact = w < 72 || h < 20;
     let palette = if compact {
@@ -357,9 +373,9 @@ fn draw_journal_content(canvas: &mut Canvas, app: &App, palette: JournalPalette,
     canvas.fill_rect(0, 0, w, h, ' ', theme::CREAM, palette.bg);
     draw_backdrop(canvas, palette);
     if compact {
-        draw_compact(canvas, app);
+        draw_compact(canvas, app, graphics);
     } else {
-        draw_full(canvas, app, palette, decorated);
+        draw_full(canvas, app, palette, decorated, graphics);
     }
 }
 
@@ -369,17 +385,20 @@ pub(crate) enum JournalClick {
     Select(usize),
     Step(i32),
     ToggleCloset,
+    ToggleSign,
 }
 
-fn shell_tab_at(width: i32, column: i32, row: i32) -> Option<JournalTab> {
+fn shell_tab_at(width: i32, column: i32, row: i32, active: JournalTab) -> Option<JournalTab> {
     if row != 1 {
         return None;
     }
     let mut cursor = (width - shell_tabs_width()) / 2;
     for (index, label) in TAB_LABELS.iter().enumerate() {
-        let slot = theme::pill_width(label);
+        let label_len = label.chars().count() as i32;
+        let tab = JournalTab::ORDER[index];
+        let slot = label_len + if tab == active { 4 } else { 0 };
         if column >= cursor && column < cursor + slot {
-            return Some(JournalTab::ORDER[index]);
+            return Some(tab);
         }
         cursor += slot + 2;
     }
@@ -390,12 +409,17 @@ fn full_tab_at(width: i32, column: i32, row: i32) -> Option<JournalTab> {
     if row != 0 {
         return None;
     }
-    if width >= 80 {
+    let pill_total = TAB_LABELS
+        .iter()
+        .map(|label| theme::pill_width(label))
+        .sum::<i32>()
+        + 2 * (TAB_LABELS.len() as i32 - 1);
+    if (width - 2 - pill_total).max(24) + pill_total <= width - 2 {
         let widths: Vec<i32> = TAB_LABELS
             .iter()
             .map(|label| theme::pill_width(label))
             .collect();
-        let total = widths.iter().sum::<i32>() + 2 * (widths.len() as i32 - 1);
+        let total = pill_total;
         let mut cursor = (width - 2 - total).max(24);
         for (index, width) in widths.into_iter().enumerate() {
             if column >= cursor && column < cursor + width {
@@ -409,7 +433,7 @@ fn full_tab_at(width: i32, column: i32, row: i32) -> Option<JournalTab> {
             .map(|label| label.chars().count() as i32)
             .sum::<i32>()
             + 2 * (TAB_LABELS.len() as i32 - 1);
-        let mut cursor = (width - 2 - total).max(24);
+        let mut cursor = (width - 2 - total).max(20);
         for (index, label) in TAB_LABELS.iter().enumerate() {
             let span = label.chars().count() as i32 + 2;
             if column >= cursor && column < cursor + span {
@@ -425,14 +449,9 @@ fn compact_tab_at(width: i32, column: i32, row: i32) -> Option<JournalTab> {
     if row != 0 {
         return None;
     }
-    let total = TAB_LABELS
-        .iter()
-        .map(|label| label.chars().count() as i32)
-        .sum::<i32>()
-        + 2 * (TAB_LABELS.len() as i32 - 1);
-    let mut cursor = (width - 2 - total).max(12);
+    let (_, mut cursor, gap) = compact_tab_metrics(width);
     for (index, label) in TAB_LABELS.iter().enumerate() {
-        let span = label.chars().count() as i32 + 2;
+        let span = label.chars().count() as i32 + gap;
         if column >= cursor && column < cursor + span {
             return Some(JournalTab::ORDER[index]);
         }
@@ -535,6 +554,9 @@ fn content_click(app: &App, left: Area, right: Area, x: i32, y: i32) -> Option<J
     if tab == JournalTab::Closet && contains(right, x, y) {
         return Some(JournalClick::ToggleCloset);
     }
+    if tab == JournalTab::Signs && contains(right, x, y) {
+        return Some(JournalClick::ToggleSign);
+    }
     None
 }
 
@@ -554,7 +576,7 @@ pub(crate) fn click_at(
     if skin::frame(skin_id).is_some()
         && let Some(inner) = frame::journal_shell(w, h, skin_id)
     {
-        if let Some(tab) = shell_tab_at(w, x, y) {
+        if let Some(tab) = shell_tab_at(w, x, y, app.journal_view.tab) {
             return Some(JournalClick::Tab(tab));
         }
         let (left, right) = integrated_areas(inner);
@@ -582,6 +604,17 @@ pub(crate) fn click_at(
     }
     if app.journal_view.tab == JournalTab::Closet && y > area.y && y <= area.y + 4 {
         return Some(JournalClick::ToggleCloset);
+    }
+    if app.journal_view.tab == JournalTab::Signs {
+        let frame = Area {
+            x: area.x + 1,
+            y: area.y + 1,
+            w: area.w - 2,
+            h: area.h - 2,
+        };
+        if contains(frame, x, y) {
+            return Some(JournalClick::ToggleSign);
+        }
     }
     None
 }
@@ -611,16 +644,30 @@ fn draw_backdrop(canvas: &mut Canvas, palette: JournalPalette) {
     }
 }
 
-fn draw_compact_header(canvas: &mut Canvas, app: &App) {
-    let w = canvas.width();
-    canvas.text_on(1, 0, "✦", theme::GOLD, theme::TWILIGHT, true);
-    canvas.text_on(3, 0, "JOURNAL", theme::CREAM, theme::TWILIGHT, true);
-    let total: i32 = TAB_LABELS
+/// Compact header geometry: keep the JOURNAL title while the tab labels can
+/// fit beside it. When space is tight, gaps tighten from two cells to one.
+fn compact_tab_metrics(width: i32) -> (bool, i32, i32) {
+    let labels: i32 = TAB_LABELS
         .iter()
         .map(|label| label.chars().count() as i32)
-        .sum::<i32>()
-        + 2 * (TAB_LABELS.len() as i32 - 1);
-    let mut x = (w - 2 - total).max(12);
+        .sum();
+    let gaps = TAB_LABELS.len() as i32 - 1;
+    for gap in [2, 1] {
+        let total = labels + gap * gaps;
+        if width >= 12 + total {
+            return (true, (width - 2 - total).max(11), gap);
+        }
+    }
+    (false, ((width - labels - 2 * gaps) / 2).max(1), 2)
+}
+
+fn draw_compact_header(canvas: &mut Canvas, app: &App) {
+    let w = canvas.width();
+    let (show_title, mut x, gap) = compact_tab_metrics(w);
+    if show_title {
+        canvas.text_on(1, 0, "✦", theme::GOLD, theme::TWILIGHT, true);
+        canvas.text_on(3, 0, "JOURNAL", theme::CREAM, theme::TWILIGHT, true);
+    }
     for (index, label) in TAB_LABELS.iter().enumerate() {
         let tab = JournalTab::ORDER[index];
         let active = tab == app.journal_view.tab;
@@ -634,7 +681,7 @@ fn draw_compact_header(canvas: &mut Canvas, app: &App) {
         if has_new_dot(tab, app) {
             paint_new_dot(canvas, x + label_len, 0, theme::TWILIGHT);
         }
-        x += label_len + 2;
+        x += label_len + gap;
     }
 
     let hearth = app.journal.hearth();
@@ -664,12 +711,14 @@ fn draw_full_header(canvas: &mut Canvas, app: &App, palette: JournalPalette) {
     canvas.text_on(2, 0, "✦", palette.accent, palette.bg, true);
     canvas.text_on(4, 0, "POCKET JOURNAL", theme::CREAM, palette.bg, true);
 
-    if w >= 80 {
-        let widths: Vec<i32> = TAB_LABELS
-            .iter()
-            .map(|label| theme::pill_width(label))
-            .collect();
-        let total = widths.iter().sum::<i32>() + 2 * (widths.len() as i32 - 1);
+    let pill_widths: Vec<i32> = TAB_LABELS
+        .iter()
+        .map(|label| theme::pill_width(label))
+        .collect();
+    let pill_total = pill_widths.iter().sum::<i32>() + 2 * (pill_widths.len() as i32 - 1);
+    if (w - 2 - pill_total).max(24) + pill_total <= w - 2 {
+        let widths = pill_widths;
+        let total = pill_total;
         let mut x = (w - 2 - total).max(24);
         for (index, label) in TAB_LABELS.iter().enumerate() {
             let tab = JournalTab::ORDER[index];
@@ -699,7 +748,7 @@ fn draw_full_header(canvas: &mut Canvas, app: &App, palette: JournalPalette) {
             .map(|label| label.chars().count() as i32)
             .sum::<i32>()
             + 2 * (TAB_LABELS.len() as i32 - 1);
-        let mut x = (w - 2 - total).max(24);
+        let mut x = (w - 2 - total).max(20);
         for (index, label) in TAB_LABELS.iter().enumerate() {
             let tab = JournalTab::ORDER[index];
             let active = tab == app.journal_view.tab;
@@ -801,19 +850,42 @@ fn draw_full_header(canvas: &mut Canvas, app: &App, palette: JournalPalette) {
     );
 }
 
-fn draw_footer(canvas: &mut Canvas, y: i32) {
-    draw_footer_on(canvas, y, JournalPalette::classic());
+fn draw_footer(canvas: &mut Canvas, y: i32, tab: JournalTab) {
+    draw_footer_on(canvas, y, JournalPalette::classic(), tab);
 }
 
-fn draw_footer_on(canvas: &mut Canvas, y: i32, palette: JournalPalette) {
+fn draw_footer_on(canvas: &mut Canvas, y: i32, palette: JournalPalette, tab: JournalTab) {
     let w = canvas.width();
     canvas.fill_rect(0, y, w, 1, ' ', theme::CREAM, palette.deep);
-    let items = [
-        ("↑↓", "Select"),
-        ("←→", "Tabs"),
-        ("1-5", "Jump"),
-        ("Esc", "Close"),
-    ];
+    let mut items = if tab == JournalTab::Signs {
+        vec![
+            ("↑↓", "Select"),
+            ("Enter", "Pin sky"),
+            ("←→", "Tabs"),
+            ("1-6", "Jump"),
+            ("Esc", "Close"),
+        ]
+    } else {
+        vec![
+            ("↑↓", "Select"),
+            ("←→", "Tabs"),
+            ("1-6", "Jump"),
+            ("Esc", "Close"),
+        ]
+    };
+    let measure = |items: &[(&str, &str)]| -> i32 {
+        let widths: Vec<i32> = items
+            .iter()
+            .map(|(key, label)| key.chars().count() as i32 + 2 + 1 + label.chars().count() as i32)
+            .collect();
+        widths.iter().sum::<i32>() + 2 * (items.len() as i32 - 1)
+    };
+    if measure(&items) > w - 2 {
+        items.retain(|(key, _)| *key != "1-6");
+    }
+    if measure(&items) > w - 2 {
+        items.retain(|(key, _)| *key != "←→");
+    }
     let widths: Vec<i32> = items
         .iter()
         .map(|(key, label)| key.chars().count() as i32 + 2 + 1 + label.chars().count() as i32)
@@ -892,7 +964,13 @@ fn draw_journal_window(canvas: &mut Canvas, area: Area, palette: JournalPalette)
     }
 }
 
-fn draw_full(canvas: &mut Canvas, app: &App, palette: JournalPalette, decorated: bool) {
+fn draw_full(
+    canvas: &mut Canvas,
+    app: &App,
+    palette: JournalPalette,
+    decorated: bool,
+    graphics: &mut EngineGraphics,
+) {
     let (w, h) = (canvas.width(), canvas.height());
     draw_full_header(canvas, app, palette);
 
@@ -953,6 +1031,10 @@ fn draw_full(canvas: &mut Canvas, app: &App, palette: JournalPalette, decorated:
             draw_album_list(canvas, app, left.inner());
             draw_album_page(canvas, app, right.inner());
         }
+        JournalTab::Signs => {
+            super::journal_signs::draw_list(canvas, app, left.inner());
+            super::journal_signs::draw_page(canvas, app, right.inner(), graphics);
+        }
         JournalTab::Wishes => {
             draw_wish_list(canvas, app, left.inner());
             draw_wish_page(canvas, app, right.inner());
@@ -962,7 +1044,7 @@ fn draw_full(canvas: &mut Canvas, app: &App, palette: JournalPalette, decorated:
             draw_closet_page(canvas, app, right.inner());
         }
     }
-    draw_footer_on(canvas, h - 1, palette);
+    draw_footer_on(canvas, h - 1, palette, app.journal_view.tab);
 }
 
 // ── Sidebars ─────────────────────────────────────────────────────────────────
@@ -977,7 +1059,7 @@ fn window(count: usize, selected: usize, rows: usize) -> (usize, usize) {
     (start, (start + rows).min(count))
 }
 
-fn draw_sidebar_rows(
+pub(super) fn draw_sidebar_rows(
     canvas: &mut Canvas,
     area: Area,
     rows: &[SideRow],
@@ -987,7 +1069,8 @@ fn draw_sidebar_rows(
     let content_x = area.x + 1;
     let content_w = (area.w - 2).max(8);
     let view_rows = (area.h - 1).max(1) as usize;
-    let (start, end) = window(rows.len(), selected_pos, view_rows);
+    let focus = selected_pos.min(rows.len().saturating_sub(1));
+    let (start, end) = window(rows.len(), focus, view_rows);
     for (row_index, row) in rows[start..end].iter().enumerate() {
         let y = area.y + row_index as i32;
         match row {
@@ -1049,7 +1132,7 @@ fn row_bg(selected: bool) -> C {
     if selected { ROW_SELECTED } else { theme::PAPER }
 }
 
-fn draw_row_highlight(canvas: &mut Canvas, x: i32, y: i32, width: i32, selected: bool) {
+pub(super) fn draw_row_highlight(canvas: &mut Canvas, x: i32, y: i32, width: i32, selected: bool) {
     if selected {
         theme::fill_capsule(canvas, x, y, width, ROW_SELECTED, theme::PAPER);
     }
@@ -1062,7 +1145,7 @@ fn draw_icon_chip(canvas: &mut Canvas, x: i32, y: i32, icon: &str, soft: C, ink:
     canvas.paint(x + 2, y, '▌', soft, parent_bg, false);
 }
 
-fn draw_cursor(canvas: &mut Canvas, x: i32, y: i32, selected: bool, bg: C) {
+pub(super) fn draw_cursor(canvas: &mut Canvas, x: i32, y: i32, selected: bool, bg: C) {
     if selected {
         canvas.paint(x, y, '✦', theme::GOLD_INK, bg, true);
     }
@@ -1171,6 +1254,7 @@ fn sidebar_rows(app: &App, tab: JournalTab) -> Vec<SideRow> {
                 build_album_rows(count)
             }
         }
+        JournalTab::Signs => super::journal_signs::build_rows(),
         JournalTab::Wishes => build_wish_rows(),
         JournalTab::Closet => build_closet_rows(),
     }
@@ -1184,6 +1268,10 @@ fn sidebar_selected_index(app: &App, tab: JournalTab) -> usize {
             .journal_view
             .album
             .min(app.journal.keepsakes.len().saturating_sub(1)),
+        JournalTab::Signs => app
+            .journal_view
+            .sign
+            .map_or(usize::MAX, |sign| sign.index() + 1),
         JournalTab::Wishes => app.journal_view.wish.min(WISH_SLOTS - 1),
         JournalTab::Closet => app.journal_view.trinket.min(TRINKET_COUNT - 1),
     }
@@ -2250,14 +2338,32 @@ fn draw_album_page(canvas: &mut Canvas, app: &App, area: Area) {
         false,
     );
     if roomy {
+        let keepsake_line = kept.star.map_or_else(
+            || "A little light stays with you.".to_string(),
+            |star| {
+                if star.principal {
+                    format!("✦ A star in {} · Star {}", star.sign.label(), star.ordinal)
+                } else {
+                    format!(
+                        "✦ A companion star in {} · {}",
+                        star.sign.label(),
+                        star.ordinal.saturating_sub(star.sign.principal_count())
+                    )
+                }
+            },
+        );
         canvas.center_on(
             area.x,
             area.w,
             area.y + area.h - 3,
-            "A little light stays with you.",
-            theme::INK_SOFT,
+            &clipped(&keepsake_line, content_w),
+            if kept.star.is_some() {
+                SIGN_INK
+            } else {
+                theme::INK_SOFT
+            },
             theme::PAPER,
-            false,
+            kept.star.is_some(),
         );
         draw_page_rule(canvas, area);
     }
@@ -2555,7 +2661,7 @@ fn draw_closet_page(canvas: &mut Canvas, app: &App, area: Area) {
 
 // ── Compact single-page cards (50 x 13 and similar) ──────────────────────────
 
-fn draw_compact(canvas: &mut Canvas, app: &App) {
+fn draw_compact(canvas: &mut Canvas, app: &App, graphics: &mut EngineGraphics) {
     let (w, h) = (canvas.width(), canvas.height());
     draw_compact_header(canvas, app);
     let page_x = 1;
@@ -2581,10 +2687,11 @@ fn draw_compact(canvas: &mut Canvas, app: &App) {
         JournalTab::Badges => compact_badges(canvas, app, area),
         JournalTab::Guide => compact_guide(canvas, app, area),
         JournalTab::Album => compact_album(canvas, app, area),
+        JournalTab::Signs => super::journal_signs::draw_compact(canvas, app, area, graphics),
         JournalTab::Wishes => compact_wishes(canvas, app, area),
         JournalTab::Closet => compact_closet(canvas, app, area),
     }
-    draw_footer(canvas, h - 1);
+    draw_footer(canvas, h - 1, app.journal_view.tab);
 }
 
 fn compact_header_row(canvas: &mut Canvas, area: Area, pill: &str, bg: C, fg: C, right: &str) {
@@ -3196,7 +3303,7 @@ fn compact_album(canvas: &mut Canvas, app: &App, area: Area) {
 }
 
 /// Word-wrap text into at most `max_lines` lines of `width` characters.
-fn wrap(text: &str, width: usize, max_lines: usize) -> Vec<String> {
+pub(super) fn wrap(text: &str, width: usize, max_lines: usize) -> Vec<String> {
     let width = width.max(4);
     let mut lines: Vec<String> = Vec::new();
     let mut current = String::new();

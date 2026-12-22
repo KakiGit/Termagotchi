@@ -5,10 +5,12 @@ use crossterm::style::Color as C;
 use crate::app::{Effect, EffectKind};
 use crate::assets::AssetId;
 use crate::custom::ModelLibrary;
+use crate::game::star_signs::StarSign;
 use crate::game::wardrobe::{TrinketId, TrinketSlot};
 use crate::game::{Game, ItemKind, MINI_COLUMNS, MINI_ROWS, MiniGame, SpriteSet, Stage};
 use termforge::EngineGraphics;
 
+use super::constellations::{PixelRect, SignLayout, SignRender, draw_scatter_dust, draw_sign};
 use super::fit::{FittedLayer, PetRig, fit_trinket, fit_trinket_back};
 use super::pixel::{PixelCanvas, Rgb, hash2};
 use super::sprites::{PetSprite, SpriteView, sprite_for, sprite_for_view};
@@ -167,6 +169,7 @@ pub(crate) fn draw_scene(
     anim: f64,
     wander: f64,
     night: f64,
+    constellation: Option<(StarSign, u32)>,
     effect: Option<Effect>,
     bubble: Option<&str>,
     color: bool,
@@ -186,6 +189,7 @@ pub(crate) fn draw_scene(
         anim,
         wander,
         night,
+        constellation,
         effect,
         bubble,
         BUBBLE_EDGE.color(),
@@ -210,6 +214,7 @@ pub(crate) fn draw_scene_in(
     anim: f64,
     wander: f64,
     night: f64,
+    constellation: Option<(StarSign, u32)>,
     effect: Option<Effect>,
     bubble: Option<&str>,
     bubble_edge: C,
@@ -268,9 +273,24 @@ pub(crate) fn draw_scene_in(
         scale,
     };
     draw_sky(&mut pixels, &colors, &sky);
-    draw_stars(&mut pixels, &colors, &sky, ambient_t, night);
+    if constellation.is_some() {
+        draw_scene_dust(&mut pixels, &sky, ambient_t, night, reduce_motion);
+    } else {
+        draw_stars(&mut pixels, &colors, &sky, ambient_t, night);
+    }
     draw_celestial(&mut pixels, &colors, &sky, night);
     draw_clouds(&mut pixels, &colors, &sky, ambient_t, night);
+    if let Some((sign, lit)) = constellation {
+        draw_scene_constellation(
+            &mut pixels,
+            &sky,
+            sign,
+            lit,
+            ambient_t,
+            night,
+            reduce_motion,
+        );
+    }
     draw_birds(&mut pixels, &colors, &sky, ambient_t, night);
     draw_hills(&mut pixels, &colors, &sky);
     draw_ground(&mut pixels, &colors, &sky);
@@ -426,6 +446,76 @@ fn draw_stars(pixels: &mut PixelCanvas, colors: &Colors, sky: &Sky, ambient_t: f
             pixels.blend(x, y, colors.star, alpha);
         }
     }
+}
+
+/// A sparse layer of faint dust keeps a pinned sky deep without competing
+/// with the constellation.
+fn draw_scene_dust(
+    pixels: &mut PixelCanvas,
+    sky: &Sky,
+    ambient_t: f64,
+    night: f64,
+    reduce_motion: bool,
+) {
+    if night <= 0.03 {
+        return;
+    }
+    let height = ((f64::from(sky.horizon) * 0.82).round() as i32).max(4);
+    let rect = PixelRect::new(0, 1, pixels.width(), height);
+    draw_scatter_dust(
+        pixels,
+        rect,
+        ambient_t,
+        if reduce_motion { 0.0 } else { 1.0 },
+        night,
+    );
+}
+
+/// A pinned star sign replaces the random star field at night. The figure is
+/// fitted into the open sky left of the moon and above the horizon, so the
+/// same shape reads clearly at every terminal size.
+fn draw_scene_constellation(
+    pixels: &mut PixelCanvas,
+    sky: &Sky,
+    sign: StarSign,
+    lit: u32,
+    ambient_t: f64,
+    night: f64,
+    reduce_motion: bool,
+) {
+    if night <= 0.03 {
+        return;
+    }
+    let hscale = pixels.horizontal_scale();
+    let width = pixels.width();
+    let left = 2 * hscale;
+    let top = 2;
+    let bottom = ((f64::from(sky.horizon) * 0.78).round() as i32).max(top + 8);
+    let moon_x = (width as f64 * 0.81) as i32;
+    let moon_radius = 3 * sky.scale;
+    let right = (moon_x - (moon_radius * 2 + 4) * hscale).max(left + 12);
+    // On short screens the pet rises into the lower sky, so bias the figure
+    // toward the open left side instead of centering it behind the ears.
+    let available = right - left;
+    let width = if sky.pixel_h < 48 {
+        available * 3 / 4
+    } else {
+        available
+    };
+    let rect = PixelRect::new(left, top, width.max(12), bottom - top);
+    let layout = SignLayout::fit(pixels, rect);
+    draw_sign(
+        pixels,
+        &layout,
+        sign,
+        lit,
+        SignRender {
+            time: ambient_t,
+            alpha: night,
+            twinkle: if reduce_motion { 0.0 } else { 1.0 },
+            highlight: None,
+        },
+    );
 }
 
 fn draw_celestial(pixels: &mut PixelCanvas, colors: &Colors, sky: &Sky, night: f64) {
@@ -1266,7 +1356,11 @@ pub(crate) fn draw_pet_preview_view(
     }
 }
 
-fn map_pet_color(ch: char, palette: &super::sprites::Palette, sick: bool) -> Option<Rgb> {
+pub(crate) fn map_pet_color(
+    ch: char,
+    palette: &super::sprites::Palette,
+    sick: bool,
+) -> Option<Rgb> {
     let color = match ch {
         'o' => palette.outline,
         'b' => palette.body,

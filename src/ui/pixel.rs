@@ -174,6 +174,37 @@ impl PixelCanvas {
         }
     }
 
+    /// A thin, softly anti-aliased ring whose radius is measured in physical
+    /// pixels (compensated for the terminal's horizontal scale).
+    pub fn ring_blend(
+        &mut self,
+        cx: i32,
+        cy: i32,
+        radius: f64,
+        thickness: f64,
+        color: Rgb,
+        amount: f64,
+    ) {
+        if radius <= 0.0 || amount <= 0.0 {
+            return;
+        }
+        let outer = radius + thickness;
+        let rx = (outer * f64::from(self.horizontal_scale())).ceil() as i32;
+        let ry = outer.ceil() as i32;
+        let inner = (radius - thickness).max(0.0);
+        for dy in -ry..=ry {
+            for dx in -rx..=rx {
+                let nx = f64::from(dx) / f64::from(self.horizontal_scale());
+                let distance = (nx * nx + f64::from(dy * dy)).sqrt();
+                if distance > outer || distance < inner {
+                    continue;
+                }
+                let edge = 1.0 - ((distance - radius).abs() / thickness).clamp(0.0, 1.0);
+                self.blend(cx + dx, cy + dy, color, amount * (0.35 + 0.65 * edge));
+            }
+        }
+    }
+
     pub fn ellipse_blend(&mut self, cx: i32, cy: i32, rx: i32, ry: i32, color: Rgb, amount: f64) {
         if rx <= 0 || ry <= 0 {
             return;
@@ -212,16 +243,22 @@ impl PixelCanvas {
         for cell_y in 0..rows {
             for x in 0..cols {
                 let mut total = 0.0;
+                let mut peak: f64 = 0.0;
                 for sy in 0..2 {
                     for sx in 0..scale {
                         let pixel = self
                             .get(x * scale + sx, cell_y * 2 + sy)
                             .unwrap_or(Rgb::new(0, 0, 0));
-                        total += pixel.luminance();
+                        let luminance = pixel.luminance();
+                        total += luminance;
+                        peak = peak.max(luminance);
                     }
                 }
-                let brightness = total / (2.0 * f64::from(scale));
-                let index = ((brightness - 0.2).max(0.0) / 0.8 * 7.0).round() as usize;
+                let average = total / (2.0 * f64::from(scale));
+                // Favour the brightest pixel in the cell. Averaging alone
+                // erases one-pixel stars and thin constellation threads.
+                let brightness = peak * 0.65 + average * 0.35;
+                let index = ((brightness - 0.12).max(0.0) / 0.88 * 7.0).round() as usize;
                 canvas.put(
                     ox + x,
                     oy + cell_y,

@@ -555,6 +555,9 @@ fn journal_fits_the_compact_terminal_for_every_tab() {
         ('1', "Share a meal with your"),
         ('2', "Locked"),
         ('3', "No keepsakes yet"),
+        ('4', "choose a star sign"),
+        ('5', "Catch 5 stars"),
+        ('6', "Closet"),
     ] {
         press(&mut app, KeyCode::Char(key), 100);
         let text = screen_text(&render(&app, 50, 13));
@@ -577,7 +580,7 @@ fn journal_wishes_show_progress_rewards_and_gentle_copy() {
     app.toasts.clear();
 
     press(&mut app, KeyCode::Char('j'), 100);
-    press(&mut app, KeyCode::Char('4'), 100);
+    press(&mut app, KeyCode::Char('5'), 100);
     press(&mut app, KeyCode::Down, 100);
     let text = screen_text(&render(&app, 80, 24));
     assert!(text.contains("LITTLE WISHES"));
@@ -592,7 +595,7 @@ fn journal_wishes_show_progress_rewards_and_gentle_copy() {
     assert!(text.contains("wait for you."));
     assert!(text.contains("Wish 2 of 3"));
     assert!(text.contains("Wishes"));
-    assert!(text.contains("1-5"));
+    assert!(text.contains("1-6"));
 
     let compact = screen_text(&render(&app, 50, 13));
     assert!(compact.contains("Catch 5 stars"));
@@ -623,7 +626,7 @@ fn journal_closet_shows_collection_preview_and_equips() {
     app.toasts.clear();
 
     press(&mut app, KeyCode::Char('j'), 100);
-    press(&mut app, KeyCode::Char('5'), 100);
+    press(&mut app, KeyCode::Char('6'), 100);
     let full = render(&app, 80, 24);
     let text = screen_text(&full);
     assert!(text.contains("POCKET JOURNAL"), "{text}");
@@ -676,7 +679,7 @@ fn journal_closet_shows_collection_preview_and_equips() {
     assert!(!accessories.contains("milestone"), "{accessories}");
 
     app.journal_view.trinket = 0;
-    press(&mut app, KeyCode::Char('5'), 100);
+    press(&mut app, KeyCode::Char('6'), 100);
     let compact = screen_text(&render(&app, 50, 13));
     assert!(compact.contains("JOURNAL"), "{compact}");
     assert!(compact.contains("Closet"), "{compact}");
@@ -694,7 +697,7 @@ fn journal_closet_shows_collection_preview_and_equips() {
         compact.contains("Select") && compact.contains("Close"),
         "{compact}"
     );
-    assert!(compact.contains("1-5"), "{compact}");
+    assert!(compact.contains("1-6"), "{compact}");
     assert!(!compact.contains("Terminal too small"), "{compact}");
 }
 
@@ -744,7 +747,7 @@ fn unseen_trinkets_show_red_dots_until_highlighted() {
         "the Closet tab hints at unseen items before it is opened"
     );
 
-    press(&mut app, KeyCode::Char('5'), 100);
+    press(&mut app, KeyCode::Char('6'), 100);
     assert!(!app.journal.is_trinket_unseen(TrinketId::StarCap));
     assert!(app.journal.is_trinket_unseen(TrinketId::BubbleCrown));
     let closet = render(&app, 80, 24);
@@ -955,7 +958,7 @@ fn task_reward_previews_show_the_item_above_the_reward_text() {
         "{tight_guide}"
     );
 
-    press(&mut app, KeyCode::Char('4'), 100);
+    press(&mut app, KeyCode::Char('5'), 100);
     let wish = render(&app, 80, 24);
     let wish_text = screen_text(&wish);
     assert!(
@@ -1018,7 +1021,7 @@ fn task_detail_pages_preview_only_when_a_task_can_advance() {
     );
     assert!(guide.contains("Not yet discovered"), "{guide}");
 
-    press(&mut app, KeyCode::Char('4'), 100);
+    press(&mut app, KeyCode::Char('5'), 100);
     let wish = screen_text(&render(&app, 80, 24));
     assert!(
         wish.contains(&format!("Wish 1 reward: {wish_reward}")),
@@ -1048,7 +1051,7 @@ fn journal_highlight_follows_the_selected_row() {
     let (_dir, store) = temp_store();
     let mut app = loaded_app(&store, &child_game(), 100);
     press(&mut app, KeyCode::Char('j'), 100);
-    press(&mut app, KeyCode::Char('4'), 100);
+    press(&mut app, KeyCode::Char('5'), 100);
     press(&mut app, KeyCode::Down, 100);
     let text = screen_text(&render(&app, 80, 24));
     let cursor_line: String = text
@@ -1536,4 +1539,185 @@ fn debug_console_overlay_renders_and_fits_compact_screen() {
     assert!(wide.contains("illness(ill)"));
     assert!(wide.contains("sick/asleep"));
     assert!(wide.contains("newgen"));
+}
+
+#[test]
+fn star_signs_tab_previews_pins_and_starts_with_scattered_stars() {
+    use crate::app::Mode;
+    use crate::game::star_signs::StarSign;
+
+    let (_dir, store) = temp_store();
+    let mut app = loaded_app(&store, &child_game(), 100);
+    press(&mut app, KeyCode::Char('j'), 100);
+    press(&mut app, KeyCode::Char('4'), 100);
+    let scattered = render(&app, 100, 30);
+    let text = screen_text(&scattered);
+    assert!(text.contains("Star Signs"), "{text}");
+    assert!(text.contains("TWELVE SIGNS"), "{text}");
+    assert!(text.contains("No star sign selected"), "{text}");
+    assert!(text.contains("Enter"), "{text}");
+    assert!(text.contains("Pin sky"), "{text}");
+    assert!(
+        text.contains("Closet"),
+        "all six tabs fit beside the title: {text}"
+    );
+    assert!(pixel_cell_count(&scattered) > 100);
+
+    press(&mut app, KeyCode::Down, 100);
+    let aries = render(&app, 100, 30);
+    let text = screen_text(&aries);
+    assert!(text.contains("Aries"), "{text}");
+    assert!(text.contains("Waiting for its first star."), "{text}");
+    assert!(text.contains("0 of 5 stars lit"), "{text}");
+    assert!(text.contains("Enter pins it to your night sky"), "{text}");
+    assert!(!text.contains("IN YOUR SKY"), "{text}");
+
+    press(&mut app, KeyCode::Enter, 100);
+    let pinned = screen_text(&render(&app, 100, 30));
+    assert!(pinned.contains("IN YOUR SKY"), "{pinned}");
+    assert!(
+        pinned.contains("In your night sky · Enter unpins"),
+        "{pinned}"
+    );
+    assert_eq!(app.journal.star_signs.active(), Some(StarSign::Aries));
+    assert_eq!(
+        crate::ui::journal_click_at(&app, 100, 30, 75, 14),
+        Some(super::JournalClick::ToggleSign),
+        "the sky window toggles the pinned sign"
+    );
+
+    app.journal.star_signs.award(1);
+    let one = screen_text(&render(&app, 100, 30));
+    assert!(one.contains("1 of 5 stars lit"), "{one}");
+    assert!(one.contains("4 more stars to complete it."), "{one}");
+    let aries_row = one
+        .lines()
+        .find(|line| line.contains("1/5"))
+        .expect("progress row");
+    assert!(
+        aries_row.contains("Aries") && aries_row.contains('★'),
+        "{aries_row}"
+    );
+    assert!(
+        !aries_row.contains("1/★"),
+        "the pinned marker must not cover progress: {aries_row}"
+    );
+
+    // Compact: one sign at a time, still pinnable and still six readable tabs.
+    press(&mut app, KeyCode::Char('j'), 100);
+    assert_eq!(app.mode(), Mode::Active);
+    press(&mut app, KeyCode::Char('j'), 100);
+    let compact = screen_text(&render(&app, 50, 13));
+    assert!(compact.contains("JOURNAL"), "{compact}");
+    assert!(compact.contains("Signs"), "{compact}");
+    assert!(compact.contains("Closet"), "{compact}");
+    assert!(
+        compact.contains("IN SKY") || compact.contains("Enter unpins"),
+        "{compact}"
+    );
+    press(&mut app, KeyCode::Enter, 100);
+    assert_eq!(app.journal.star_signs.active(), None);
+    assert!(screen_text(&render(&app, 50, 13)).contains("Enter pins"));
+    assert_eq!(
+        crate::ui::journal_click_at(&app, 50, 13, 25, 7),
+        Some(super::JournalClick::ToggleSign)
+    );
+}
+
+#[test]
+fn a_pinned_sign_replaces_the_meadow_stars_at_night_only() {
+    use crate::app::Mode;
+    use crate::game::star_signs::StarSign;
+
+    let (_dir, store) = temp_store();
+    let mut app = loaded_app(&store, &child_game(), 100);
+    app.game.asleep = true;
+    app.night = 1.0;
+    app.anim_time = 10.0;
+    app.capture_mode = true;
+    app.mode = Mode::Active;
+    app.toasts.clear();
+    app.messages.clear();
+    let scattered = render(&app, 100, 30);
+
+    for generation in 1..=3 {
+        app.journal.star_signs.award(generation);
+    }
+    app.journal.star_signs.toggle_pin(StarSign::Aries);
+    let pinned = render(&app, 100, 30);
+    let differing_sky_cells = (0..30)
+        .filter(|&y| (3..14).contains(&y))
+        .flat_map(|y| (25..65).map(move |x| (x, y)))
+        .filter(|&(x, y)| {
+            let a = scattered.get(x, y).expect("cell").ch;
+            let b = pinned.get(x, y).expect("cell").ch;
+            a != b
+        })
+        .count();
+    assert!(
+        differing_sky_cells > 10,
+        "the pinned constellation should be drawn in the open sky"
+    );
+
+    app.night = 0.0;
+    let day_unpinned = {
+        app.journal.star_signs.toggle_pin(StarSign::Aries);
+        render(&app, 100, 30)
+    };
+    app.journal.star_signs.toggle_pin(StarSign::Aries);
+    let day_pinned = render(&app, 100, 30);
+    assert_eq!(
+        day_unpinned
+            .cells()
+            .iter()
+            .map(|c| c.ch)
+            .collect::<String>(),
+        day_pinned.cells().iter().map(|c| c.ch).collect::<String>(),
+        "a constellation must not linger in the daytime sky"
+    );
+}
+
+#[test]
+fn farewell_ceremony_leads_into_the_remembering_screen() {
+    use crate::app::Mode;
+
+    let (_dir, store) = temp_store();
+    let mut weak = child_game();
+    weak.satiety = 0.0;
+    weak.health = 0.5;
+    save_pet(&store, &weak, 100).expect("save");
+    let mut app = App::new(store.clone(), 100, 1);
+    app.tick(20.0, 100);
+    assert_eq!(app.mode(), Mode::Dead);
+    assert!(app.star_ceremony.is_some());
+
+    let ceremony = render(&app, 100, 28);
+    let text = screen_text(&ceremony);
+    assert!(text.contains("STAR SIGNS"), "{text}");
+    assert!(text.contains("Mochi · Aries"), "{text}");
+    assert!(text.contains("A quiet farewell in the meadow"), "{text}");
+    assert!(pixel_cell_count(&ceremony) > 200);
+
+    app.tick(0.55, 101);
+    let shining = screen_text(&render(&app, 100, 28));
+    assert!(shining.contains("Mochi is shining"), "{shining}");
+    assert!(shining.contains("any key to skip"), "{shining}");
+
+    app.tick(0.7, 102);
+    let breaking = screen_text(&render(&app, 100, 28));
+    assert!(breaking.contains("Breaking into light"), "{breaking}");
+
+    app.tick(0.8, 103);
+    let flying = screen_text(&render(&app, 100, 28));
+    assert!(flying.contains("Flying to Aries"), "{flying}");
+
+    app.tick(0.8, 104);
+    let landing = screen_text(&render(&app, 100, 28));
+    assert!(landing.contains("A new star in Aries"), "{landing}");
+
+    press(&mut app, KeyCode::Char(' '), 103);
+    assert!(app.star_ceremony.is_none());
+    let summary = screen_text(&render(&app, 100, 28));
+    assert!(summary.contains("Remembering Mochi"), "{summary}");
+    assert!(summary.contains("[N] Hatch generation 2"), "{summary}");
 }

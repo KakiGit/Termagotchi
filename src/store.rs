@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use crate::game::journal::{
     Journal, JournalStats, Keepsake, Stamp, WISH_SLOTS, Wish, WishKind, find_badge,
 };
+use crate::game::star_signs::{KeepsakeStar, STAR_SIGN_COUNT, StarSign, StarSigns};
 use crate::game::wardrobe::{TrinketId, TrinketSlot, Wardrobe, find_trinket};
 use crate::game::{
     CD_MEDICINE, CD_PET, CD_TRAIN, CD_TREAT, COOLDOWN_SLOTS, DeathCause, Game, Species, SpriteSet,
@@ -240,6 +241,12 @@ fn encode_journal(body: &mut String, journal: &Journal) {
     add(body, "j_keepsakes", encode_keepsakes(&journal.keepsakes));
     add(
         body,
+        "j_keepsake_stars",
+        encode_keepsake_stars(&journal.keepsakes),
+    );
+    encode_star_signs(body, &journal.star_signs);
+    add(
+        body,
         "j_trinkets_seen",
         encode_trinkets(&journal.wardrobe.seen),
     );
@@ -294,6 +301,47 @@ fn encode_keepsakes(keepsakes: &[Keepsake]) -> String {
         })
         .collect::<Vec<_>>()
         .join(";")
+}
+
+/// Star labels live in their own optional field so the original keepsake
+/// record keeps its seven-column shape for older v5 readers.
+fn encode_keepsake_stars(keepsakes: &[Keepsake]) -> String {
+    if keepsakes.is_empty() {
+        return "-".to_string();
+    }
+    keepsakes
+        .iter()
+        .map(|kept| {
+            kept.star.map_or_else(
+                || "-".to_string(),
+                |star| {
+                    format!(
+                        "{},{},{}",
+                        star.sign.def().token,
+                        star.ordinal,
+                        if star.principal { 1 } else { 0 }
+                    )
+                },
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(";")
+}
+
+fn encode_star_signs(body: &mut String, signs: &StarSigns) {
+    let lit = signs
+        .lit()
+        .iter()
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    add(body, "j_star_lit", lit);
+    add(
+        body,
+        "j_star_active",
+        signs.active().map_or("-", |sign| sign.def().token),
+    );
+    add(body, "j_star_generation", signs.last_generation());
 }
 
 fn decode(text: &str) -> Result<Saved, String> {
@@ -434,7 +482,16 @@ fn need<'a>(fields: &HashMap<&'a str, &'a str>, key: &str) -> Result<&'a str, St
 }
 
 fn parse_journal(fields: &HashMap<&str, &str>) -> Result<Journal, String> {
-    let keepsakes = parse_keepsakes(need(fields, "j_keepsakes")?)?;
+    let mut keepsakes = parse_keepsakes(need(fields, "j_keepsakes")?)?;
+    if let Some(text) = fields.get("j_keepsake_stars") {
+        let stars = parse_keepsake_stars(text)?;
+        if stars.len() != keepsakes.len() {
+            return Err("keepsake star labels do not match keepsakes".to_string());
+        }
+        for (kept, star) in keepsakes.iter_mut().zip(stars) {
+            kept.star = star;
+        }
+    }
     let stats = JournalStats {
         meals: parse_u32(need(fields, "j_meals")?, "j_meals")?,
         treats: parse_u32(need(fields, "j_treats")?, "j_treats")?,
@@ -475,6 +532,7 @@ fn parse_journal(fields: &HashMap<&str, &str>) -> Result<Journal, String> {
         stats,
         unlocked: parse_stamps(need(fields, "j_unlocked")?)?,
         keepsakes,
+        star_signs: parse_star_signs(fields)?,
         wardrobe: parse_wardrobe(fields)?,
         xp: parse_u64(need(fields, "j_xp")?, "j_xp")?,
         wishes,
@@ -484,6 +542,30 @@ fn parse_journal(fields: &HashMap<&str, &str>) -> Result<Journal, String> {
     };
     journal.sanitize();
     Ok(journal)
+}
+
+fn parse_star_signs(fields: &HashMap<&str, &str>) -> Result<StarSigns, String> {
+    // These keys were added after save format v5 shipped. A save without them
+    // simply starts its star collection with the next farewell.
+    let Some(lit_text) = fields.get("j_star_lit") else {
+        return Ok(StarSigns::new());
+    };
+    let counts: Vec<&str> = lit_text.split(',').collect();
+    if counts.len() != STAR_SIGN_COUNT {
+        return Err("invalid star sign progress".to_string());
+    }
+    let mut lit = [0; STAR_SIGN_COUNT];
+    for (count, text) in lit.iter_mut().zip(counts) {
+        *count = parse_u32(text, "j_star_lit")?;
+    }
+    let active = match fields.get("j_star_active").copied().unwrap_or("-") {
+        "-" => None,
+        token => Some(StarSign::from_token(token).ok_or_else(|| "invalid star sign".to_string())?),
+    };
+    let generation = fields
+        .get("j_star_generation")
+        .map_or(Ok(0), |text| parse_u32(text, "j_star_generation"))?;
+    Ok(StarSigns::from_saved(lit, active, generation))
 }
 
 fn parse_wardrobe(fields: &HashMap<&str, &str>) -> Result<Wardrobe, String> {
@@ -558,7 +640,38 @@ fn parse_keepsakes(text: &str) -> Result<Vec<Keepsake>, String> {
                 palette,
                 age_secs,
                 death,
+                star: None,
             })
+        })
+        .collect()
+}
+
+fn parse_keepsake_stars(text: &str) -> Result<Vec<Option<KeepsakeStar>>, String> {
+    if text == "-" {
+        return Ok(Vec::new());
+    }
+    text.split(';')
+        .map(|entry| {
+            if entry == "-" {
+                return Ok(None);
+            }
+            let parts: Vec<&str> = entry.split(',').collect();
+            if parts.len() != 3 {
+                return Err("invalid keepsake star".to_string());
+            }
+            let sign = StarSign::from_token(parts[0])
+                .ok_or_else(|| "invalid keepsake star".to_string())?;
+            let ordinal = parse_u32(parts[1], "keepsake star")?;
+            let principal = match parts[2] {
+                "0" => false,
+                "1" => true,
+                _ => return Err("invalid keepsake star".to_string()),
+            };
+            Ok(Some(KeepsakeStar {
+                sign,
+                ordinal,
+                principal,
+            }))
         })
         .collect()
 }

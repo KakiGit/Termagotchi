@@ -2,6 +2,7 @@ pub(crate) mod balance;
 pub mod journal;
 mod minigame;
 pub mod rewards;
+pub mod star_signs;
 pub mod wardrobe;
 
 pub use journal::{Journal, JournalEvent, JournalStats};
@@ -606,6 +607,17 @@ impl Game {
         self.happiness = self.happiness.clamp(0.0, 100.0);
         self.energy = self.energy.clamp(0.0, 100.0);
         self.hygiene = self.hygiene.clamp(0.0, 100.0);
+    }
+
+    /// Debug shortcut: pass the current companion away through the ordinary
+    /// death state so keepsakes, stars, and the farewell ceremony all run.
+    pub(crate) fn debug_pass_away(&mut self) -> Vec<Event> {
+        if !self.alive {
+            return Vec::new();
+        }
+        let mut events = Vec::new();
+        self.die(DeathCause::OldAge, &mut events);
+        events
     }
 
     fn die(&mut self, cause: DeathCause, events: &mut Vec<Event>) {

@@ -10,6 +10,7 @@ use crate::clock::Delta;
 use crate::custom::{CustomModel, ModelLibrary};
 use crate::debug_console::{self, DebugAction, DebugConsole};
 use crate::game::journal::{BADGES, GUIDE_LOOKS, Journal, JournalEvent, WISH_SLOTS, find_badge};
+use crate::game::star_signs::{StarPlacement, StarSign};
 use crate::game::wardrobe::{TRINKET_COUNT, TrinketId, catalog, step_grouped_trinket};
 use crate::game::{
     Action, Event, Game, MiniGame, MiniSummary, SpriteSet, Stage, format_span, star_bar,
@@ -49,15 +50,17 @@ pub enum JournalTab {
     Badges,
     Guide,
     Album,
+    Signs,
     Wishes,
     Closet,
 }
 
 impl JournalTab {
-    pub const ORDER: [Self; 5] = [
+    pub const ORDER: [Self; 6] = [
         Self::Badges,
         Self::Guide,
         Self::Album,
+        Self::Signs,
         Self::Wishes,
         Self::Closet,
     ];
@@ -67,6 +70,7 @@ impl JournalTab {
             Self::Badges => "Badges",
             Self::Guide => "Guide",
             Self::Album => "Album",
+            Self::Signs => "Signs",
             Self::Wishes => "Wishes",
             Self::Closet => "Closet",
         }
@@ -86,6 +90,7 @@ pub struct JournalView {
     pub badge: usize,
     pub guide: usize,
     pub album: usize,
+    pub sign: Option<StarSign>,
     pub wish: usize,
     pub trinket: usize,
 }
@@ -97,8 +102,32 @@ impl Default for JournalView {
             badge: 0,
             guide: 0,
             album: 0,
+            sign: None,
             wish: 0,
             trinket: 0,
+        }
+    }
+}
+
+/// Transient presentation state for a newly earned star. The collection has
+/// already been updated and saved when this is created.
+#[derive(Debug, Clone)]
+pub(crate) struct StarCeremony {
+    pub placement: StarPlacement,
+    pub pet_name: String,
+    pub age: f64,
+    pub duration: f64,
+    pub calm: bool,
+}
+
+impl StarCeremony {
+    fn new(placement: StarPlacement, pet_name: String, calm: bool) -> Self {
+        Self {
+            placement,
+            pet_name,
+            age: 0.0,
+            duration: ui::star_ceremony_duration(calm),
+            calm,
         }
     }
 }
@@ -213,6 +242,10 @@ pub struct App {
     pub(crate) wander_time: f64,
     pub(crate) night: f64,
     pub(crate) effect: Option<Effect>,
+    pub(crate) star_ceremony: Option<StarCeremony>,
+    /// Set by the debug `newgen` command: finish the farewell ceremony, then
+    /// continue straight to name entry for the next generation.
+    debug_newgen: bool,
     pub(crate) studio: StudioState,
     pub(crate) journal: Journal,
     pub(crate) journal_view: JournalView,
@@ -259,6 +292,8 @@ impl App {
             wander_time: 0.0,
             night: 0.0,
             effect: None,
+            star_ceremony: None,
+            debug_newgen: false,
             studio: StudioState::new(),
             journal: Journal::new(),
             journal_view: JournalView::default(),
@@ -351,6 +386,8 @@ impl App {
             return;
         }
         self.advance_effect(dt);
+        self.advance_star_ceremony(dt);
+        self.continue_debug_newgen(now);
         self.advance_wander(dt);
         self.advance_toast(dt);
         self.update_night(dt);
@@ -420,6 +457,56 @@ impl App {
                 self.effect = None;
             }
         }
+    }
+
+    fn advance_star_ceremony(&mut self, dt: f64) {
+        let Some(ceremony) = self.star_ceremony.as_mut() else {
+            return;
+        };
+        ceremony.age += dt;
+        if ceremony.age >= ceremony.duration {
+            self.star_ceremony = None;
+        }
+    }
+
+    fn finish_star_ceremony(&mut self) {
+        self.star_ceremony = None;
+    }
+
+    fn start_debug_farewell(&mut self, now: u64) {
+        if !self.game.alive {
+            let generation = self.game.generation.saturating_add(1);
+            self.begin_name_entry(generation, now);
+            return;
+        }
+        self.debug_newgen = true;
+        let events = self.game.debug_pass_away();
+        self.record_events(events);
+        self.autosave = 0.0;
+        self.save_now(now);
+        self.continue_debug_newgen(now);
+    }
+
+    /// Debug `newgen` still opens name picking, but only after the companion
+    /// has properly passed away and its star ceremony has finished.
+    fn continue_debug_newgen(&mut self, now: u64) {
+        if !self.debug_newgen || self.star_ceremony.is_some() || self.game.alive {
+            return;
+        }
+        if self.mode != Mode::Dead {
+            return;
+        }
+        self.debug_newgen = false;
+        let generation = self.game.generation.saturating_add(1);
+        self.begin_name_entry(generation, now);
+    }
+
+    /// The constellation currently pinned to the meadow's night sky.
+    pub(crate) fn sky_constellation(&self) -> Option<(StarSign, u32)> {
+        self.journal
+            .star_signs
+            .active()
+            .map(|sign| (sign, self.journal.star_signs.stars_for(sign)))
     }
 
     fn advance_wander(&mut self, dt: f64) {
@@ -591,9 +678,8 @@ impl App {
         if self.debug.is_open() {
             let action = self.debug.handle_key(key, &mut self.game);
             if action == Some(DebugAction::NewGeneration) {
-                let generation = self.game.generation.saturating_add(1);
                 self.debug.close();
-                self.begin_name_entry(generation, now);
+                self.start_debug_farewell(now);
             }
             return;
         }
@@ -603,6 +689,11 @@ impl App {
             && key.code == KeyCode::F(2)
         {
             self.debug.open();
+            return;
+        }
+        if self.star_ceremony.is_some() && !repeated {
+            self.finish_star_ceremony();
+            self.continue_debug_newgen(now);
             return;
         }
         match self.mode {
@@ -642,6 +733,13 @@ impl App {
     /// In the main screen the action rows are clickable; in the 3D Studio a
     /// left-button drag orbits the camera and the wheel zooms.
     pub fn handle_mouse(&mut self, mouse: MouseEvent, width: u16, height: u16, now: u64) {
+        if self.star_ceremony.is_some()
+            && matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left))
+        {
+            self.finish_star_ceremony();
+            self.continue_debug_newgen(now);
+            return;
+        }
         match self.mode {
             Mode::Studio => {
                 self.studio.handle_mouse(mouse);
@@ -698,6 +796,7 @@ impl App {
                     ui::JournalClick::Tab(tab) => self.switch_journal_tab(tab, now),
                     ui::JournalClick::Step(delta) => self.move_journal_selection(delta, now),
                     ui::JournalClick::ToggleCloset => self.toggle_closet_trinket(now),
+                    ui::JournalClick::ToggleSign => self.toggle_sign_pin(now),
                     ui::JournalClick::Select(index) => match self.journal_view.tab {
                         JournalTab::Badges => {
                             self.journal_view.badge = index.min(BADGES.len() - 1);
@@ -708,6 +807,9 @@ impl App {
                         JournalTab::Album => {
                             self.journal_view.album =
                                 index.min(self.journal.keepsakes.len().saturating_sub(1));
+                        }
+                        JournalTab::Signs => {
+                            self.journal_view.sign = StarSign::from_index(index);
                         }
                         JournalTab::Wishes => {
                             self.journal_view.wish = index.min(WISH_SLOTS - 1);
@@ -954,17 +1056,34 @@ impl App {
             KeyCode::Char('1') => self.switch_journal_tab(JournalTab::Badges, now),
             KeyCode::Char('2') => self.switch_journal_tab(JournalTab::Guide, now),
             KeyCode::Char('3') => self.switch_journal_tab(JournalTab::Album, now),
-            KeyCode::Char('4') => self.switch_journal_tab(JournalTab::Wishes, now),
-            KeyCode::Char('5') => self.switch_journal_tab(JournalTab::Closet, now),
+            KeyCode::Char('4') => self.switch_journal_tab(JournalTab::Signs, now),
+            KeyCode::Char('5') => self.switch_journal_tab(JournalTab::Wishes, now),
+            KeyCode::Char('6') => self.switch_journal_tab(JournalTab::Closet, now),
             KeyCode::Enter | KeyCode::Char(' ')
-                if self.journal_view.tab == JournalTab::Closet
-                    && key.kind != KeyEventKind::Repeat =>
+                if key.kind != KeyEventKind::Repeat
+                    && matches!(
+                        self.journal_view.tab,
+                        JournalTab::Closet | JournalTab::Signs
+                    ) =>
             {
-                self.toggle_closet_trinket(now);
+                if self.journal_view.tab == JournalTab::Closet {
+                    self.toggle_closet_trinket(now);
+                } else {
+                    self.toggle_sign_pin(now);
+                }
             }
             KeyCode::Char('q' | 'Q') => self.open_confirm(),
             _ => {}
         }
+    }
+
+    fn toggle_sign_pin(&mut self, now: u64) {
+        let Some(sign) = self.journal_view.sign else {
+            return;
+        };
+        self.journal.star_signs.toggle_pin(sign);
+        self.autosave = 0.0;
+        self.save_now(now);
     }
 
     fn toggle_closet_trinket(&mut self, now: u64) {
@@ -985,6 +1104,9 @@ impl App {
                 .album
                 .min(self.journal.keepsakes.len().saturating_sub(1));
         }
+        if tab == JournalTab::Signs && self.journal_view.sign.is_none() {
+            self.journal_view.sign = self.journal.star_signs.active();
+        }
         if tab == JournalTab::Closet {
             self.journal_view.trinket = self
                 .journal_view
@@ -999,6 +1121,7 @@ impl App {
             JournalTab::Badges => BADGES.len(),
             JournalTab::Guide => GUIDE_LOOKS,
             JournalTab::Album => self.journal.keepsakes.len(),
+            JournalTab::Signs => crate::game::star_signs::STAR_SIGN_COUNT,
             JournalTab::Wishes => WISH_SLOTS,
             JournalTab::Closet => TRINKET_COUNT,
         };
@@ -1011,6 +1134,14 @@ impl App {
             JournalTab::Badges => self.journal_view.badge = step(self.journal_view.badge),
             JournalTab::Guide => self.journal_view.guide = step(self.journal_view.guide),
             JournalTab::Album => self.journal_view.album = step(self.journal_view.album),
+            JournalTab::Signs => {
+                let next = match self.journal_view.sign {
+                    Some(sign) => step(sign.index()),
+                    None if delta < 0 => count - 1,
+                    None => 0,
+                };
+                self.journal_view.sign = StarSign::from_index(next);
+            }
             JournalTab::Wishes => self.journal_view.wish = step(self.journal_view.wish),
             JournalTab::Closet => {
                 let current = catalog()[self.journal_view.trinket.min(TRINKET_COUNT - 1)].id;
@@ -1208,6 +1339,8 @@ impl App {
         self.style_picker = None;
         self.mini = None;
         self.mini_result = None;
+        self.star_ceremony = None;
+        self.debug_newgen = false;
         self.holds.clear();
         self.effect = None;
         self.toasts.clear();
@@ -1327,6 +1460,7 @@ impl App {
         }
         let name = self.game.name.clone();
         let mut died = false;
+        let mut star_placement = None;
         for event in events {
             let celebration = match &event {
                 Event::Hatched => Some(EffectKind::Hatch),
@@ -1334,7 +1468,9 @@ impl App {
                 _ => None,
             };
             self.log(event.describe(&name));
-            self.journal.record_event(&event, &self.game);
+            if let Some(placement) = self.journal.record_event(&event, &self.game) {
+                star_placement = Some(placement);
+            }
             if let Some(kind) = celebration {
                 self.effect = Some(Effect::new(kind));
             }
@@ -1350,6 +1486,8 @@ impl App {
         if died {
             self.toasts.clear();
             self.toast_age = 0.0;
+            self.star_ceremony = star_placement
+                .map(|placement| StarCeremony::new(placement, name.clone(), ui::reduced_motion()));
         } else {
             let notes = self.progress_toasts(progress);
             self.queue_progress(notes);

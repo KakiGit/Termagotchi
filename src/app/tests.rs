@@ -395,6 +395,9 @@ fn help_does_not_pause_the_pet_and_death_still_takes_over() {
     assert!(!saved.game.alive);
     assert_eq!(saved.game.death, Some(DeathCause::Neglect));
 
+    // The first key skips the star ceremony, the next starts a new generation.
+    press(&mut app, KeyCode::Char('n'), 100);
+    assert_eq!(app.mode(), Mode::Dead);
     press(&mut app, KeyCode::Char('n'), 100);
     assert_eq!(app.mode(), Mode::NameEntry);
     assert_eq!(app.name_generation, 2);
@@ -805,11 +808,11 @@ fn journal_navigation_and_confirm_overlay_work() {
     assert_eq!(app.journal_view.tab, JournalTab::Album);
     press(&mut app, KeyCode::Down, 100);
     assert_eq!(app.journal_view.album, 0, "empty album cannot scroll");
-    press(&mut app, KeyCode::Char('4'), 100);
+    press(&mut app, KeyCode::Char('5'), 100);
     assert_eq!(app.journal_view.tab, JournalTab::Wishes);
     press(&mut app, KeyCode::Down, 100);
     assert_eq!(app.journal_view.wish, 1);
-    press(&mut app, KeyCode::Char('5'), 100);
+    press(&mut app, KeyCode::Char('6'), 100);
     assert_eq!(app.journal_view.tab, JournalTab::Closet);
     press(&mut app, KeyCode::Down, 100);
     assert_eq!(
@@ -899,6 +902,17 @@ fn death_adds_a_keepsake_and_the_journal_survives_a_new_generation() {
     assert_eq!(app.journal.keepsakes[0].stage, Stage::Child);
     assert_eq!(app.journal.keepsakes[0].death, DeathCause::Neglect);
 
+    assert!(
+        app.star_ceremony.is_some(),
+        "a new star ceremony follows death"
+    );
+    assert_eq!(app.journal.star_signs.stars_for(StarSign::Aries), 1);
+    press(&mut app, KeyCode::Char('n'), 100);
+    assert_eq!(
+        app.mode(),
+        Mode::Dead,
+        "the first key only skips the ceremony"
+    );
     press(&mut app, KeyCode::Char('n'), 100);
     assert_eq!(app.mode(), Mode::NameEntry);
     type_text(&mut app, "Pebble", 100);
@@ -1268,14 +1282,36 @@ fn debug_console_newgen_opens_name_picking_for_the_next_generation() {
     press(&mut app, KeyCode::Enter, 100);
 
     assert!(!app.debug.is_open());
-    assert_eq!(app.mode(), Mode::NameEntry);
+    assert_eq!(
+        app.mode(),
+        Mode::Dead,
+        "newgen must pass the companion away first"
+    );
+    assert!(!app.game().alive);
+    assert_eq!(app.game().death, Some(DeathCause::OldAge));
+    assert!(app.star_ceremony.is_some(), "the star ceremony plays");
+    assert_eq!(app.journal.keepsakes.len(), 1);
+    assert_eq!(app.journal.keepsakes[0].generation, 1);
+    assert_eq!(app.journal.keepsakes[0].death, DeathCause::OldAge);
+    assert_eq!(app.journal.star_signs.stars_for(StarSign::Aries), 1);
+    let farewell = load(&store);
+    assert!(!farewell.game.alive);
+    assert_eq!(farewell.journal.keepsakes.len(), 1);
+    assert_eq!(farewell.journal.star_signs.stars_for(StarSign::Aries), 1);
+
+    press(&mut app, KeyCode::Char(' '), 101);
+    assert_eq!(
+        app.mode(),
+        Mode::NameEntry,
+        "skipping the ceremony moves on"
+    );
     assert_eq!(app.name_generation, 2);
     assert!(!app.name_suggestions.is_empty());
     assert_eq!(app.game().generation, 1);
 
-    type_text(&mut app, "Pip", 100);
-    press(&mut app, KeyCode::Left, 100);
-    press(&mut app, KeyCode::Enter, 100);
+    type_text(&mut app, "Pip", 101);
+    press(&mut app, KeyCode::Left, 101);
+    press(&mut app, KeyCode::Enter, 101);
 
     assert_eq!(app.mode(), Mode::Active);
     assert_eq!(app.game().name, "Pip");
@@ -1342,7 +1378,7 @@ fn closet_equips_toggle_save_and_survive_a_new_generation() {
     let mut app = App::new(store.clone(), 100, 1);
 
     press(&mut app, KeyCode::Char('j'), 100);
-    press(&mut app, KeyCode::Char('5'), 100);
+    press(&mut app, KeyCode::Char('6'), 100);
     assert_eq!(app.journal_view.tab, JournalTab::Closet);
     assert_eq!(app.journal_view.trinket, 0);
     assert_eq!(
@@ -1578,4 +1614,111 @@ fn main_footer_and_confirm_dialog_respond_to_mouse_clicks() {
         100,
     );
     assert_eq!(app.mode(), Mode::Journal, "cancel returns to the Journal");
+}
+
+#[test]
+fn farewell_lights_a_star_and_its_ceremony_finishes_on_its_own() {
+    let (_dir, store) = temp_store();
+    let mut weak = child_game();
+    weak.satiety = 0.0;
+    weak.health = 0.5;
+    save_pet(&store, &weak, 100).expect("save");
+    let mut app = App::new(store.clone(), 100, 1);
+
+    app.tick(20.0, 100);
+    assert_eq!(app.mode(), Mode::Dead);
+    assert!(app.star_ceremony.is_some());
+    assert_eq!(app.journal.star_signs.stars_for(StarSign::Aries), 1);
+    let saved = load(&store);
+    assert_eq!(saved.journal.star_signs.stars_for(StarSign::Aries), 1);
+    assert_eq!(
+        saved.journal.keepsakes[0].star.expect("star label").ordinal,
+        1
+    );
+
+    app.tick(0.5, 100);
+    assert!(app.star_ceremony.is_some());
+    app.tick(4.0, 104);
+    assert!(app.star_ceremony.is_none());
+    press(&mut app, KeyCode::Char('n'), 104);
+    assert_eq!(
+        app.mode(),
+        Mode::NameEntry,
+        "no skip key is needed after the hold"
+    );
+}
+
+#[test]
+fn star_sign_selection_previews_and_enter_pins_the_sky() {
+    let (_dir, store) = temp_store();
+    save_pet(&store, &child_game(), 100).expect("save");
+    let mut app = App::new(store.clone(), 100, 1);
+    press(&mut app, KeyCode::Char('j'), 100);
+    press(&mut app, KeyCode::Char('4'), 100);
+    assert_eq!(app.journal_view.tab, JournalTab::Signs);
+    assert_eq!(
+        app.journal_view.sign, None,
+        "an untouched tab starts scattered"
+    );
+
+    press(&mut app, KeyCode::Down, 100);
+    assert_eq!(app.journal_view.sign, Some(StarSign::Aries));
+    assert_eq!(
+        app.journal.star_signs.active(),
+        None,
+        "browsing does not pin"
+    );
+    press(&mut app, KeyCode::Up, 100);
+    assert_eq!(
+        app.journal_view.sign,
+        Some(StarSign::Pisces),
+        "browsing wraps"
+    );
+    press(&mut app, KeyCode::Down, 100);
+    assert_eq!(app.journal_view.sign, Some(StarSign::Aries));
+
+    press(&mut app, KeyCode::Enter, 100);
+    assert_eq!(app.journal.star_signs.active(), Some(StarSign::Aries));
+    assert_eq!(
+        load(&store).journal.star_signs.active(),
+        Some(StarSign::Aries)
+    );
+    assert_eq!(app.sky_constellation(), Some((StarSign::Aries, 0)));
+
+    press(&mut app, KeyCode::Enter, 100);
+    assert_eq!(app.journal.star_signs.active(), None);
+    assert_eq!(load(&store).journal.star_signs.active(), None);
+    assert_eq!(app.sky_constellation(), None);
+
+    press(&mut app, KeyCode::Down, 100);
+    assert_eq!(app.journal_view.sign, Some(StarSign::Taurus));
+    press(&mut app, KeyCode::Enter, 100);
+    press(&mut app, KeyCode::Char('j'), 100);
+    assert_eq!(app.mode(), Mode::Active);
+    assert_eq!(app.sky_constellation(), Some((StarSign::Taurus, 0)));
+}
+
+#[test]
+fn debug_newgen_continues_after_the_ceremony_hold_finishes() {
+    let (_dir, store) = temp_store();
+    save_pet(&store, &child_game(), 100).expect("save");
+    let mut app = App::new(store.clone(), 100, 1);
+    press(&mut app, KeyCode::F(2), 100);
+    type_text(&mut app, "newgen", 100);
+    press(&mut app, KeyCode::Enter, 100);
+    assert_eq!(app.mode(), Mode::Dead);
+    assert!(app.star_ceremony.is_some());
+
+    app.tick(1.0, 101);
+    assert_eq!(app.mode(), Mode::Dead, "the ceremony is still playing");
+    assert!(app.star_ceremony.is_some());
+
+    app.tick(4.0, 105);
+    assert_eq!(app.mode(), Mode::NameEntry);
+    assert_eq!(app.name_generation, 2);
+    assert_eq!(app.journal.keepsakes.len(), 1);
+    assert_eq!(app.journal.star_signs.stars_for(StarSign::Aries), 1);
+    let saved = load(&store);
+    assert!(!saved.game.alive);
+    assert_eq!(saved.journal.star_signs.stars_for(StarSign::Aries), 1);
 }
