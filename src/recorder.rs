@@ -163,6 +163,7 @@ impl Recorder {
         self.app.mini = None;
         self.app.anim_time = 0.0;
         self.app.wander_time = 0.0;
+        self.app.reset_walk();
     }
 
     /// Swap both the sprite family and handheld shell frame in one beat.
@@ -562,6 +563,7 @@ pub fn capture_cast(output_dir: &Path) -> io::Result<()> {
     r.app.capture_mode = true;
     r.app.anim_time = 0.0;
     r.app.wander_time = 0.0;
+    r.app.reset_walk();
     r.app.night = 0.0;
 
     let cast = [

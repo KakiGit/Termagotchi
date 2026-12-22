@@ -8,6 +8,7 @@ use crate::custom::ModelLibrary;
 use crate::game::star_signs::StarSign;
 use crate::game::wardrobe::{TrinketId, TrinketSlot};
 use crate::game::{Game, ItemKind, MINI_COLUMNS, MINI_ROWS, MiniGame, SpriteSet, Stage};
+use crate::walk::{Facing, WalkFrame};
 use termforge::EngineGraphics;
 
 use super::constellations::{PixelRect, SignLayout, SignRender, draw_scatter_dust, draw_sign};
@@ -153,7 +154,12 @@ struct Metrics {
     height: i32,
     scale: i32,
     hscale: i32,
+    /// Foreground/background size factor, 1.0 at the back of the meadow.
+    zoom: f64,
 }
+
+/// Foreground pets grow by this much; the back keeps the base pixel density.
+const DEPTH_ZOOM: f64 = 0.14;
 
 /// Compose the full pixel-art scene, blit it to the canvas, then overlay the
 /// speech bubble. `scene_rows` is a count of terminal rows.
@@ -168,6 +174,7 @@ pub(crate) fn draw_scene(
     trinkets: &WornTrinkets,
     anim: f64,
     wander: f64,
+    walk: WalkFrame,
     night: f64,
     constellation: Option<(StarSign, u32)>,
     effect: Option<Effect>,
@@ -188,6 +195,7 @@ pub(crate) fn draw_scene(
         trinkets,
         anim,
         wander,
+        walk,
         night,
         constellation,
         effect,
@@ -213,6 +221,7 @@ pub(crate) fn draw_scene_in(
     trinkets: &WornTrinkets,
     anim: f64,
     wander: f64,
+    walk: WalkFrame,
     night: f64,
     constellation: Option<(StarSign, u32)>,
     effect: Option<Effect>,
@@ -245,13 +254,25 @@ pub(crate) fn draw_scene_in(
     let scale = if pixel_h >= 60 && cell_w >= 100 { 2 } else { 1 };
     let hscale = pixels.horizontal_scale();
     let front_sprite = sprite_for(game, models);
-    let walk_width = front_sprite.width * scale * hscale;
+    // Size the horizontal walk lane from the widest view at its nearest
+    // depth, so turning or stepping forward can never push a sprite offscreen.
+    let mut lane_w = front_sprite.width;
+    let mut lane_h = front_sprite.height;
+    if game.stage != Stage::Egg {
+        for side in [SpriteView::SideA, SpriteView::SideB] {
+            let sprite = sprite_for_view(game, side, models);
+            lane_w = lane_w.max(sprite.width);
+            lane_h = lane_h.max(sprite.height);
+        }
+    }
+    let depth_layout = depth_layout(ground_y, pixel_h, lane_h, scale);
+    let walk_width =
+        (((lane_w * scale) as f64 * depth_layout.max_zoom()).round() as i32).max(1) * hscale;
     let margin = (3 * scale * hscale).max(2);
     let min_center = margin + walk_width / 2;
     let max_center = (w - margin - walk_width / 2).max(min_center);
     let span = max_center - min_center;
-    let walk_speed = 7.2 * f64::from(scale * hscale);
-    let walk = walk_state(game, effect, wander, span, walk_speed, reduce_motion);
+    let walk = visible_walk(game, effect, walk, span, reduce_motion);
     let view = if game.stage == Stage::Egg || walk.facing == Facing::Front {
         SpriteView::Front
     } else if (wander * 8.0).sin() >= 0.0 {
@@ -264,8 +285,12 @@ pub(crate) fn draw_scene_in(
     } else {
         sprite_for_view(game, view, models)
     };
-    let center_x = min_center + (span as f64 * walk.progress).round() as i32;
-    let metrics = pet_metrics(w, ground_y, &sprite, scale, hscale, center_x);
+    let center_x = min_center + (span as f64 * walk.x.clamp(0.0, 1.0)).round() as i32;
+    let depth = walk.depth.clamp(0.0, 1.0);
+    let zoom = 1.0 + depth_layout.growth * depth;
+    let baseline_y = depth_layout.far_y
+        + ((depth_layout.near_y - depth_layout.far_y) as f64 * depth).round() as i32;
+    let metrics = pet_metrics(w, baseline_y, &sprite, scale, hscale, center_x, zoom);
 
     let sky = Sky {
         horizon,
@@ -299,11 +324,12 @@ pub(crate) fn draw_scene_in(
     draw_fireflies(&mut pixels, &colors, horizon, pixel_h, w, ambient_t, night);
 
     let pose = pet_pose(metrics, game, effect, pet_t, wander, walk, reduce_motion);
+    let feet_y = baseline_y.clamp(0, pixel_h - 1);
     draw_shadow(
         &mut pixels,
         &colors,
         pose.metrics,
-        ground_y.min(pixel_h - 1),
+        feet_y,
         pet_t,
         game,
         reduce_motion,
@@ -318,7 +344,7 @@ pub(crate) fn draw_scene_in(
             &mut pixels,
             &colors,
             pose.metrics,
-            ground_y.min(pixel_h - 1),
+            feet_y,
             wander,
             direction,
         );
@@ -395,25 +421,80 @@ struct Sky {
     scale: i32,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct DepthLayout {
+    far_y: i32,
+    near_y: i32,
+    growth: f64,
+}
+
+impl DepthLayout {
+    fn max_zoom(self) -> f64 {
+        1.0 + self.growth
+    }
+}
+
+fn depth_layout(ground_y: i32, pixel_h: i32, max_sprite_h: i32, scale: i32) -> DepthLayout {
+    let ground_rows = (pixel_h - ground_y).max(1);
+    let far_y = (ground_y - (ground_rows / 5).max(1)).max(2);
+    let near_limit = if ground_y >= pixel_h {
+        ground_y
+    } else {
+        (pixel_h - 2).max(far_y)
+    };
+    let near_y = (ground_y + (ground_rows * 38 / 100).max(1)).min(near_limit);
+    let nominal_h = (max_sprite_h * scale).max(1);
+    // Do not let the nearer, larger pet grow through the top of the meadow.
+    let growth = (f64::from(near_y) / f64::from(nominal_h) - 1.0).clamp(0.0, DEPTH_ZOOM);
+    DepthLayout {
+        far_y,
+        near_y: near_y.max(far_y),
+        growth,
+    }
+}
+
+fn visible_walk(
+    game: &Game,
+    effect: Option<Effect>,
+    walk: WalkFrame,
+    span: i32,
+    reduce_motion: bool,
+) -> WalkFrame {
+    if reduce_motion || game.stage == Stage::Egg || span <= 1 {
+        return WalkFrame::still();
+    }
+    if !game.alive || game.asleep || effect.is_some() {
+        return WalkFrame {
+            facing: Facing::Front,
+            walking: false,
+            pause_t: 0.0,
+            ..walk
+        };
+    }
+    walk
+}
+
 fn pet_metrics(
     width: i32,
-    ground_y: i32,
+    baseline_y: i32,
     sprite: &PetSprite,
     scale: i32,
     hscale: i32,
     center_x: i32,
+    zoom: f64,
 ) -> Metrics {
-    let pet_w = sprite.width * scale * hscale;
-    let pet_h = sprite.height * scale;
+    let pet_w = (((sprite.width * scale) as f64 * zoom).round().max(1.0) as i32) * hscale;
+    let pet_h = ((sprite.height * scale) as f64 * zoom).round().max(1.0) as i32;
     let min_center = pet_w / 2;
     let max_center = (width - pet_w / 2).max(min_center);
     Metrics {
         center_x: center_x.clamp(min_center, max_center),
-        base_top: (ground_y - pet_h).max(0),
+        base_top: (baseline_y - pet_h).max(0),
         width: pet_w,
         height: pet_h,
         scale,
         hscale,
+        zoom,
     }
 }
 
@@ -841,88 +922,6 @@ fn draw_walk_dust(
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Facing {
-    Front,
-    Left,
-    Right,
-}
-
-#[derive(Debug, Clone, Copy)]
-struct WalkState {
-    progress: f64,
-    facing: Facing,
-    walking: bool,
-    pause_t: f64,
-}
-
-const WANDER_PAUSE_SECS: f64 = 1.8;
-
-fn walk_state(
-    game: &Game,
-    effect: Option<Effect>,
-    wander: f64,
-    span: i32,
-    speed: f64,
-    reduce_motion: bool,
-) -> WalkState {
-    let still = WalkState {
-        progress: 0.5,
-        facing: Facing::Front,
-        walking: false,
-        pause_t: 0.0,
-    };
-    if reduce_motion || game.stage == Stage::Egg || span <= 1 || speed <= 0.0 {
-        return still;
-    }
-    let state = walk_path(wander, span, speed);
-    if !game.alive || game.asleep || effect.is_some() {
-        return WalkState {
-            progress: state.progress,
-            facing: Facing::Front,
-            walking: false,
-            pause_t: 0.0,
-        };
-    }
-    state
-}
-
-fn walk_path(t: f64, span_px: i32, speed: f64) -> WalkState {
-    let walk_time = (f64::from(span_px) / speed).max(0.2);
-    let pause = WANDER_PAUSE_SECS;
-    let cycle = 2.0 * walk_time + 2.0 * pause;
-    let phase = (t + walk_time * 0.5).rem_euclid(cycle);
-    if phase < walk_time {
-        WalkState {
-            progress: phase / walk_time,
-            facing: Facing::Right,
-            walking: true,
-            pause_t: 0.0,
-        }
-    } else if phase < walk_time + pause {
-        WalkState {
-            progress: 1.0,
-            facing: Facing::Front,
-            walking: false,
-            pause_t: phase - walk_time,
-        }
-    } else if phase < 2.0 * walk_time + pause {
-        WalkState {
-            progress: 1.0 - (phase - walk_time - pause) / walk_time,
-            facing: Facing::Left,
-            walking: true,
-            pause_t: 0.0,
-        }
-    } else {
-        WalkState {
-            progress: 0.0,
-            facing: Facing::Front,
-            walking: false,
-            pause_t: phase - (2.0 * walk_time + pause),
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy)]
 struct PetPose {
     metrics: Metrics,
@@ -935,7 +934,7 @@ fn pet_pose(
     effect: Option<Effect>,
     pet_t: f64,
     wander: f64,
-    walk: WalkState,
+    walk: WalkFrame,
     reduce_motion: bool,
 ) -> PetPose {
     let s = metrics.scale;
@@ -1044,8 +1043,65 @@ fn pet_pose(
             height: metrics.height,
             scale: s,
             hscale: hx,
+            zoom: metrics.zoom,
         },
         waking_happy,
+    }
+}
+
+/// Maps art-grid cells onto the pet's current on-screen rectangle. Horizontal
+/// edges land on whole terminal columns (times the pixel mode's horizontal
+/// scale) so HD quadrant cells never split an art column, while vertical edges
+/// use the real pixel rows. Growing for the foreground only ever widens cells,
+/// so no art row or column is dropped.
+#[derive(Debug, Clone, Copy)]
+struct PetProjection {
+    left: i32,
+    top: i32,
+    hscale: i32,
+    src_w: i32,
+    src_h: i32,
+    dst_w: i32,
+    dst_h: i32,
+}
+
+fn scaled_edge(position: i32, destination: i32, source: i32) -> i32 {
+    let product = position.unsigned_abs() * destination.unsigned_abs() + source.unsigned_abs() / 2;
+    let rounded = (product / source.unsigned_abs()) as i32;
+    if position * source < 0 {
+        -rounded
+    } else {
+        rounded
+    }
+}
+
+impl PetProjection {
+    fn new(sprite: &PetSprite, metrics: Metrics) -> Self {
+        let hscale = metrics.hscale;
+        let left = (metrics.center_x - metrics.width / 2).div_euclid(hscale);
+        Self {
+            left,
+            top: metrics.base_top,
+            hscale,
+            src_w: sprite.width.max(1),
+            src_h: sprite.height.max(1),
+            dst_w: metrics.width / hscale,
+            dst_h: metrics.height,
+        }
+    }
+
+    fn paint(&self, pixels: &mut PixelCanvas, art_x: i32, art_y: i32, color: Rgb) {
+        let x0 = scaled_edge(art_x, self.dst_w, self.src_w);
+        let x1 = scaled_edge(art_x + 1, self.dst_w, self.src_w);
+        let y0 = scaled_edge(art_y, self.dst_h, self.src_h);
+        let y1 = scaled_edge(art_y + 1, self.dst_h, self.src_h);
+        pixels.fill_rect(
+            (self.left + x0) * self.hscale,
+            self.top + y0,
+            (x1 - x0) * self.hscale,
+            y1 - y0,
+            color,
+        );
     }
 }
 
@@ -1061,15 +1117,12 @@ fn draw_pet(
     view: SpriteView,
     flip: bool,
     wander: f64,
-    walk: WalkState,
+    walk: WalkFrame,
 ) -> Metrics {
     let metrics = pose.metrics;
     let s = metrics.scale;
     let sf = f64::from(s);
-    let hx = metrics.hscale;
-    let sx = s * hx;
-    let ox = metrics.center_x - metrics.width / 2;
-    let oy = metrics.base_top;
+    let projection = PetProjection::new(sprite, metrics);
     let alive = game.alive;
     let egg_urgent = game.stage == Stage::Egg && game.age >= HATCH_CRACK_AGE;
     let egg_angle = if egg_urgent { 7.5 } else { 3.2 };
@@ -1112,7 +1165,7 @@ fn draw_pet(
             let Some(fitted) = fit_trinket_back(rig, id, view) else {
                 continue;
             };
-            draw_trinket(pixels, sprite, &fitted, ox, oy, s, hx, flip, &row_shift);
+            draw_trinket(pixels, sprite, &fitted, projection, flip, &row_shift);
         }
     }
 
@@ -1124,13 +1177,7 @@ fn draw_pet(
                 continue;
             };
             let draw_x = map_x(art_x as i32);
-            paint_art_pixel(
-                pixels,
-                ox + (draw_x + shift) * sx,
-                oy + art_y as i32 * s,
-                s,
-                color,
-            );
+            projection.paint(pixels, draw_x + shift, art_y as i32, color);
         }
     }
 
@@ -1143,26 +1190,14 @@ fn draw_pet(
                     'w' => sprite.palette.eye_hi,
                     _ => continue,
                 };
-                paint_art_pixel(
-                    pixels,
-                    ox + (map_x(art_x as i32) + shift) * sx,
-                    oy + art_y as i32 * s,
-                    s,
-                    color,
-                );
+                projection.paint(pixels, map_x(art_x as i32) + shift, art_y as i32, color);
             }
         }
     } else {
         for eye in &eyes {
             let shift = row_shift(eye.max_y);
             for art_x in eye.min_x..=eye.max_x {
-                paint_art_pixel(
-                    pixels,
-                    ox + (map_x(art_x) + shift) * sx,
-                    oy + eye.max_y * s,
-                    s,
-                    sprite.palette.eye,
-                );
+                projection.paint(pixels, map_x(art_x) + shift, eye.max_y, sprite.palette.eye);
             }
         }
     }
@@ -1171,43 +1206,19 @@ fn draw_pet(
         let crack = [(cx, 5), (cx - 1, 6), (cx, 7), (cx + 1, 8), (cx, 9)];
         let shift = row_shift(7);
         for (art_x, art_y) in crack {
-            paint_art_pixel(
-                pixels,
-                ox + (map_x(art_x) + shift) * sx,
-                oy + art_y * s,
-                s,
-                sprite.palette.outline,
-            );
+            projection.paint(pixels, map_x(art_x) + shift, art_y, sprite.palette.outline);
         }
     }
 
     if game.stage == Stage::Elder && alive && trinkets_worn[TrinketSlot::Head.index()].is_none() {
         let shift = row_shift(1);
         for art_x in (cx - 3)..=(cx + 3) {
-            paint_art_pixel(
-                pixels,
-                ox + (map_x(art_x) + shift) * sx,
-                oy + 2 * s,
-                s,
-                sprite.palette.gold,
-            );
+            projection.paint(pixels, map_x(art_x) + shift, 2, sprite.palette.gold);
         }
         for art_x in [cx - 3, cx, cx + 3] {
-            paint_art_pixel(
-                pixels,
-                ox + (map_x(art_x) + shift) * sx,
-                oy + s,
-                s,
-                sprite.palette.gold,
-            );
+            projection.paint(pixels, map_x(art_x) + shift, 1, sprite.palette.gold);
         }
-        paint_art_pixel(
-            pixels,
-            ox + (map_x(cx) + shift) * sx,
-            oy + 2 * s,
-            s,
-            sprite.palette.gem,
-        );
+        projection.paint(pixels, map_x(cx) + shift, 2, sprite.palette.gem);
     }
 
     if let Some(rig) = &rig {
@@ -1220,7 +1231,7 @@ fn draw_pet(
                 continue;
             };
             let fitted = fit_trinket(rig, id, view);
-            draw_trinket(pixels, sprite, &fitted, ox, oy, s, hx, flip, &row_shift);
+            draw_trinket(pixels, sprite, &fitted, projection, flip, &row_shift);
         }
     }
 
@@ -1232,27 +1243,17 @@ fn draw_trinket(
     pixels: &mut PixelCanvas,
     sprite: &PetSprite,
     fitted: &FittedLayer,
-    ox: i32,
-    oy: i32,
-    scale: i32,
-    hx: i32,
+    projection: PetProjection,
     flip: bool,
     row_shift: &impl Fn(i32) -> i32,
 ) {
-    let sx = scale * hx;
     for cell in &fitted.cells {
         let mapped = if flip {
             sprite.width - 1 - cell.x
         } else {
             cell.x
         };
-        paint_art_pixel(
-            pixels,
-            ox + (mapped + row_shift(cell.y)) * sx,
-            oy + cell.y * scale,
-            scale,
-            cell.color,
-        );
+        projection.paint(pixels, mapped + row_shift(cell.y), cell.y, cell.color);
     }
 }
 
@@ -1323,17 +1324,13 @@ pub(crate) fn draw_pet_preview_view(
         height: sprite.height * scale,
         scale,
         hscale: 1,
+        zoom: 1.0,
     };
     let pose = PetPose {
         metrics,
         waking_happy: false,
     };
-    let walk = WalkState {
-        progress: 0.5,
-        facing: Facing::Front,
-        walking: false,
-        pause_t: 0.0,
-    };
+    let walk = WalkFrame::still();
     draw_pet(
         &mut pixels,
         &sprite,
@@ -2143,64 +2140,98 @@ mod tests {
         assert!(default_bubble(&game).contains("splash"));
     }
     #[test]
-    fn walk_path_paces_between_edges_with_front_pauses() {
-        let start = walk_path(0.0, 100, 10.0);
-        assert_eq!(start.facing, Facing::Right);
-        assert!(start.walking);
-        assert!((start.progress - 0.5).abs() < 1e-6);
-
-        let at_right = walk_path(5.0, 100, 10.0);
-        assert_eq!(at_right.facing, Facing::Front);
-        assert!(!at_right.walking);
-        assert!((at_right.progress - 1.0).abs() < 1e-6);
-
-        let turning = walk_path(6.0, 100, 10.0);
-        assert_eq!(turning.facing, Facing::Front);
-        assert!(turning.pause_t > 0.0);
-
-        let heading_left = walk_path(16.0, 100, 10.0);
-        assert_eq!(heading_left.facing, Facing::Left);
-        assert!(heading_left.walking);
-        assert!(heading_left.progress < 0.5);
-
-        for step in 0..500 {
-            let state = walk_path(step as f64 * 0.13, 100, 10.0);
-            assert!((0.0..=1.0).contains(&state.progress));
-            assert_eq!(
-                state.walking,
-                matches!(state.facing, Facing::Left | Facing::Right)
-            );
-        }
-    }
-
-    #[test]
-    fn walk_state_still_for_egg_sleep_reduced_motion_and_effects() {
+    fn visible_walk_stills_for_egg_sleep_reduced_motion_and_effects() {
         let mut game = Game::new("Mochi", 1, 1);
-        let egg = walk_state(&game, None, 4.2, 100, 10.0, false);
-        assert_eq!(egg.facing, Facing::Front);
-        assert!(!egg.walking);
+        let moving = WalkFrame {
+            x: 0.82,
+            depth: 0.7,
+            facing: Facing::Left,
+            walking: true,
+            pause_t: 0.0,
+        };
+        let egg = visible_walk(&game, None, moving, 100, false);
+        assert_eq!(egg, WalkFrame::still());
 
         game.stage = Stage::Child;
         game.asleep = true;
-        let asleep = walk_state(&game, None, 4.2, 100, 10.0, false);
+        let asleep = visible_walk(&game, None, moving, 100, false);
         assert_eq!(asleep.facing, Facing::Front);
         assert!(!asleep.walking);
-        assert!((asleep.progress - walk_path(4.2, 100, 10.0).progress).abs() < 1e-6);
+        assert_eq!(asleep.pause_t, 0.0);
+        assert_eq!(asleep.x, moving.x);
+        assert_eq!(asleep.depth, moving.depth);
 
         game.asleep = false;
-        let calm = walk_state(&game, None, 4.2, 100, 10.0, true);
-        assert_eq!(calm.facing, Facing::Front);
-        assert!(!calm.walking);
-        assert!((calm.progress - 0.5).abs() < 1e-6);
+        let calm = visible_walk(&game, None, moving, 100, true);
+        assert_eq!(calm, WalkFrame::still());
 
         let effect = Effect {
             kind: EffectKind::Pet,
             age: 0.4,
             duration: 1.2,
         };
-        let care = walk_state(&game, Some(effect), 4.2, 100, 10.0, false);
+        let care = visible_walk(&game, Some(effect), moving, 100, false);
         assert_eq!(care.facing, Facing::Front);
         assert!(!care.walking);
-        assert!((care.progress - walk_path(4.2, 100, 10.0).progress).abs() < 1e-6);
+        assert_eq!(care.x, moving.x);
+        assert_eq!(care.depth, moving.depth);
+
+        let tiny = visible_walk(&game, None, moving, 1, false);
+        assert_eq!(tiny, WalkFrame::still());
+    }
+
+    #[test]
+    fn depth_layout_fits_the_ground_band_and_grows_toward_the_front() {
+        let layout = depth_layout(36, 42, 22, 1);
+        assert!(layout.near_y > layout.far_y);
+        assert_eq!(layout.far_y, 35);
+        assert!(layout.near_y <= 40);
+        assert!((layout.growth - DEPTH_ZOOM).abs() < 1e-9);
+        assert!(layout.max_zoom() > 1.0);
+
+        // A cramped meadow may reduce or drop the grow factor, never invert.
+        let tiny = depth_layout(17, 22, 30, 1);
+        assert!(tiny.growth >= 0.0 && tiny.growth <= DEPTH_ZOOM);
+        assert!(tiny.near_y >= tiny.far_y);
+
+        let sprite = PetSprite {
+            rows: vec!["ooo".into(), "ooo".into(), "ooo".into(), "ooo".into()],
+            width: 3,
+            height: 4,
+            palette: crate::ui::sprites::Palette {
+                outline: Rgb::new(0, 0, 0),
+                body: Rgb::new(0, 0, 0),
+                light: Rgb::new(0, 0, 0),
+                shade: Rgb::new(0, 0, 0),
+                belly: Rgb::new(0, 0, 0),
+                cheek: Rgb::new(0, 0, 0),
+                eye: Rgb::new(0, 0, 0),
+                eye_hi: Rgb::new(0, 0, 0),
+                accent: Rgb::new(0, 0, 0),
+                accent_hi: Rgb::new(0, 0, 0),
+                mouth: Rgb::new(0, 0, 0),
+                gold: Rgb::new(0, 0, 0),
+                gem: Rgb::new(0, 0, 0),
+            },
+        };
+        let back = pet_metrics(120, layout.far_y, &sprite, 2, 2, 60, 1.0);
+        let front = pet_metrics(120, layout.near_y, &sprite, 2, 2, 60, layout.max_zoom());
+        assert!(front.width > back.width);
+        assert!(front.height > back.height);
+        assert!(front.base_top > 0);
+        assert_eq!(back.width, sprite.width * 2 * 2);
+        assert_eq!(back.height, sprite.height * 2);
+    }
+
+    #[test]
+    fn pet_projection_covers_exact_destination_without_losing_cells() {
+        // A 3-column art grid growing from 3 to 4 columns spreads the extra
+        // column over whole edges; every art column keeps at least one pixel.
+        for dst in [3, 4, 5, 6, 7] {
+            let edges: Vec<i32> = (0..=3).map(|x| scaled_edge(x, dst, 3)).collect();
+            assert_eq!(edges[0], 0);
+            assert_eq!(*edges.last().unwrap(), dst);
+            assert!(edges.windows(2).all(|pair| pair[1] > pair[0]));
+        }
     }
 }

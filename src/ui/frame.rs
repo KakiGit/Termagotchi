@@ -274,6 +274,7 @@ pub(crate) fn draw_main_frame(
         &worn,
         app.anim_time,
         app.wander_time,
+        app.walk_frame(),
         app.night,
         app.sky_constellation(),
         app.effect,

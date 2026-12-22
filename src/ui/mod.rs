@@ -26,6 +26,7 @@ use crossterm::style::Color as C;
 
 use crate::app::{App, Mode};
 use crate::game::{DeathCause, Game, MiniGame, Species, Stage, format_age};
+use crate::walk::WalkFrame;
 use termforge::{EngineGraphics, PixelMode, colors_enabled as engine_colors_enabled};
 
 pub const MIN_WIDTH: i32 = 50;
@@ -531,6 +532,7 @@ fn draw_main_classic(canvas: &mut Canvas, app: &App, color: bool, graphics: &mut
         &worn,
         app.anim_time,
         app.wander_time,
+        app.walk_frame(),
         app.night,
         app.sky_constellation(),
         app.effect,
@@ -643,6 +645,7 @@ fn draw_name_entry_full(
         &[None; 3],
         app.anim_time,
         app.anim_time,
+        WalkFrame::still(),
         0.0,
         None,
         None,
@@ -731,6 +734,7 @@ fn draw_name_entry_compact(
         &[None; 3],
         app.anim_time,
         app.anim_time,
+        WalkFrame::still(),
         0.0,
         None,
         None,
@@ -1358,6 +1362,7 @@ fn draw_dead_full(canvas: &mut Canvas, app: &App, color: bool, graphics: &mut En
         &worn,
         app.anim_time,
         app.wander_time,
+        app.walk_frame(),
         1.0,
         app.sky_constellation(),
         app.effect,
@@ -1513,6 +1518,7 @@ fn draw_dead_compact(canvas: &mut Canvas, app: &App, color: bool, graphics: &mut
         &worn,
         app.anim_time,
         app.wander_time,
+        app.walk_frame(),
         1.0,
         app.sky_constellation(),
         app.effect,

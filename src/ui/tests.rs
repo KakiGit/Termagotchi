@@ -13,6 +13,8 @@ use crate::game::wardrobe::{
 };
 use crate::game::{DeathCause, Game, Species, SpriteSet, Stage};
 use crate::store::Store;
+use crate::walk::{Facing, WalkFrame};
+use termforge::{EngineGraphics, PixelMode};
 
 static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
 
@@ -1453,7 +1455,14 @@ fn pet_walks_sideways_and_bubble_follows_it() {
     let mut app = loaded_app(&store, &child_game(), 100);
     app.wander_time = 0.0;
     let first = render(&app, 80, 24);
-    app.wander_time = 3.0;
+    let start = app.walk_frame();
+    app.tick(1.4, 1_400);
+    let strolling = app.walk_frame();
+    assert!(
+        strolling.walking,
+        "pet should be strolling after its first rest"
+    );
+    assert!(strolling.x != start.x || strolling.depth != start.depth);
     let later = render(&app, 80, 24);
     assert_ne!(
         first.cells(),
@@ -1463,15 +1472,124 @@ fn pet_walks_sideways_and_bubble_follows_it() {
     let text = screen_text(&later);
     assert!(text.contains("Hi! I'm glad you're here!"));
 
-    // Same motion clock is deterministic.
-    app.wander_time = 0.0;
-    let repeat = render(&app, 80, 24);
-    assert_eq!(first.cells(), repeat.cells());
+    // Same save, seed and ticks replay the same stroll.
+    let mut repeat = loaded_app(&store, &child_game(), 100);
+    repeat.wander_time = 0.0;
+    let repeat_first = render(&repeat, 80, 24);
+    assert_eq!(first.cells(), repeat_first.cells());
+    repeat.tick(1.4, 1_400);
+    assert_eq!(repeat.walk_frame(), app.walk_frame());
+    assert_eq!(render(&repeat, 80, 24).cells(), later.cells());
 
     // Sleeping settles into the front-facing zzz pose.
     app.game.asleep = true;
     let sleeping = render(&app, 80, 24);
     assert!(screen_text(&sleeping).contains("Zzz... sweet dreams..."));
+}
+
+fn render_walk_frame(frame: WalkFrame) -> Canvas {
+    let game = child_game();
+    let mut canvas = Canvas::new(80, 24);
+    let mut graphics = EngineGraphics::headless(PixelMode::Quadrant);
+    scene::draw_scene(
+        &mut canvas,
+        &mut graphics,
+        1,
+        21,
+        &game,
+        &crate::custom::ModelLibrary::default(),
+        &[None; 3],
+        0.0,
+        0.0,
+        frame,
+        0.0,
+        None,
+        None,
+        None,
+        true,
+        false,
+    );
+    canvas
+}
+
+fn outline_bbox(canvas: &Canvas) -> Option<(i32, i32, i32, i32)> {
+    let outline = |color: crossterm::style::Color| {
+        matches!(
+            color,
+            crossterm::style::Color::Rgb {
+                r: 0x5B,
+                g: 0x46,
+                b: 0x66
+            }
+        )
+    };
+    let mut bounds: Option<(i32, i32, i32, i32)> = None;
+    for y in 0..canvas.height() {
+        for x in 0..canvas.width() {
+            let Some(cell) = canvas.get(x, y) else {
+                continue;
+            };
+            if !outline(cell.fg) && !outline(cell.bg) {
+                continue;
+            }
+            bounds = Some(match bounds {
+                None => (x, y, x, y),
+                Some((x0, y0, x1, y1)) => (x0.min(x), y0.min(y), x1.max(x), y1.max(y)),
+            });
+        }
+    }
+    bounds
+}
+
+#[test]
+fn foreground_pets_render_larger_and_lower_without_leaving_the_meadow() {
+    let far = render_walk_frame(WalkFrame {
+        x: 0.5,
+        depth: 0.0,
+        facing: Facing::Front,
+        walking: false,
+        pause_t: 0.0,
+    });
+    let near = render_walk_frame(WalkFrame {
+        x: 0.5,
+        depth: 1.0,
+        facing: Facing::Front,
+        walking: false,
+        pause_t: 0.0,
+    });
+    let (fx0, fy0, fx1, fy1) = outline_bbox(&far).expect("far pet outline");
+    let (nx0, ny0, nx1, ny1) = outline_bbox(&near).expect("near pet outline");
+    assert!(
+        nx1 - nx0 > fx1 - fx0,
+        "near width {nx1}-{nx0} should exceed far width {fx1}-{fx0}"
+    );
+    assert!(
+        ny1 - ny0 > fy1 - fy0,
+        "near height {ny1}-{ny0} should exceed far height {fy1}-{fy0}"
+    );
+    assert!(ny1 > fy1, "near feet should sit closer to the viewer");
+    assert!(
+        ny0 <= fy0 + 1,
+        "growing toward the viewer should not float upward"
+    );
+
+    // Even pressed against either side, the bigger foreground pose stays in
+    // the meadow with the original margin intact.
+    for (x, edge) in [(0.0, false), (1.0, true)] {
+        let at_edge = render_walk_frame(WalkFrame {
+            x,
+            depth: 1.0,
+            facing: Facing::Front,
+            walking: false,
+            pause_t: 0.0,
+        });
+        let (left, _, right, _) = outline_bbox(&at_edge).expect("edge pet outline");
+        if edge {
+            assert!(right <= 80 - 1 - 3, "right edge clipped: {right}");
+        } else {
+            assert!(left >= 3, "left edge clipped: {left}");
+        }
+    }
 }
 
 #[test]
@@ -1492,16 +1610,20 @@ fn fresh_action_message_takes_over_the_single_chat_bubble() {
 fn wander_clock_advances_only_while_the_pet_can_stroll() {
     let (_dir, store) = temp_store();
     let mut app = loaded_app(&store, &child_game(), 100);
-    app.tick(0.5, 150);
+    app.tick(1.3, 150);
     assert!(app.wander_time > 0.0);
     let before_sleep = app.wander_time;
+    let walk_before_sleep = app.walk_frame();
+    assert!(walk_before_sleep.walking);
     app.game.asleep = true;
     app.tick(0.5, 200);
     assert_eq!(app.wander_time, before_sleep);
+    assert_eq!(app.walk_frame(), walk_before_sleep);
     app.game.asleep = false;
     app.game.stage = Stage::Egg;
     app.tick(0.5, 250);
     assert_eq!(app.wander_time, before_sleep);
+    assert_eq!(app.walk_frame(), walk_before_sleep);
 }
 
 #[test]

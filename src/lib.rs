@@ -12,3 +12,4 @@ pub mod rng;
 pub mod store;
 pub(crate) mod studio;
 pub mod ui;
+pub(crate) mod walk;

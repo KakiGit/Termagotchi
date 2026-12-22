@@ -20,6 +20,7 @@ use crate::prefs::UiPrefs;
 use crate::store::{LoadOutcome, Saved, Store};
 use crate::studio::StudioState;
 use crate::ui::{self, Canvas, SkinId};
+use crate::walk::{PetWalk, WalkFrame};
 use termforge::{DirectionInput, EngineGraphics, ShellGame};
 
 pub(crate) const LOG_LIMIT: usize = 3;
@@ -240,6 +241,7 @@ pub struct App {
     pub(crate) exit_warning: Option<String>,
     pub(crate) anim_time: f64,
     pub(crate) wander_time: f64,
+    walk: PetWalk,
     pub(crate) night: f64,
     pub(crate) effect: Option<Effect>,
     pub(crate) star_ceremony: Option<StarCeremony>,
@@ -268,8 +270,10 @@ pub struct App {
 impl App {
     pub fn new(store: Store, now: u64, seed: u64) -> Self {
         let prefs = UiPrefs::load(store.path());
+        let game = Game::new(DEFAULT_NAME, 1, seed);
         let mut app = Self {
-            game: Game::new(DEFAULT_NAME, 1, seed),
+            walk: PetWalk::new(game.hatch_seed),
+            game,
             mode: Mode::NameEntry,
             confirm_return: Mode::Active,
             mini: None,
@@ -334,6 +338,16 @@ impl App {
 
     pub fn game(&self) -> &Game {
         &self.game
+    }
+
+    pub(crate) fn walk_frame(&self) -> WalkFrame {
+        self.walk.frame()
+    }
+
+    /// Put the pet back in the middle and restart its meander for the
+    /// current game. Used when a generation starts or capture tools reset time.
+    pub(crate) fn reset_walk(&mut self) {
+        self.walk = PetWalk::new(self.game.hatch_seed);
     }
 
     pub fn mini(&self) -> Option<&MiniGame> {
@@ -516,6 +530,7 @@ impl App {
             && self.effect.is_none();
         if wandering {
             self.wander_time += dt;
+            self.walk.advance(dt);
         }
     }
 
@@ -1336,6 +1351,7 @@ impl App {
         self.models = ModelLibrary::load(&self.store.models_dir());
         self.anim_time = 0.0;
         self.wander_time = 0.0;
+        self.reset_walk();
         self.style_picker = None;
         self.mini = None;
         self.mini_result = None;
@@ -1377,6 +1393,7 @@ impl App {
         self.night = 0.0;
         self.anim_time = 0.0;
         self.wander_time = 0.0;
+        self.reset_walk();
         self.recovery_backup = None;
         self.recovery_message.clear();
         self.messages.clear();
@@ -1416,6 +1433,7 @@ impl App {
         self.game = game;
         self.journal = journal;
         self.has_game = true;
+        self.reset_walk();
         self.mini = None;
         self.mini_result = None;
         self.holds.clear();
