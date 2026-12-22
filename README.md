@@ -270,11 +270,13 @@ The reusable engine lives in its own repository: **[KakiGit/termforge](https://g
 
 The game rules have no terminal, filesystem, or clock dependency. `Game::advance(seconds)` and `Game::apply(action)` are pure state transitions; `App` implements Termforge's `ShellGame` trait and turns events into animation effects and messages. `Engine::start()` enters the terminal and creates the single `EngineGraphics` context (resolution mode + GPU/CPU backend), then `Engine::run_game(&mut app)` drives the loop. Every pixel scene goes through that shared context; Termforge's terminal layer diffs cells and emits only changes in one buffered write per frame. A dedicated input thread timestamps terminal events, the engine integrates elapsed simulation time between event timestamps, and `EngineMetrics` tracks FPS, update/draw/present timings, input latency, and backend choice for the F3 overlay and `TERMFORGE_LOG` diagnostics.
 
-### Rebuilding the README GIF and companion portraits
+### Rebuilding the README GIF, companion portraits, and social preview
 
 The demo banner is a deterministic capture of the real renderer, not a mock-up: the opt-in `demo-recorder` feature drives `App` at 100 × 28 cells and 25 fps. It opens with a cold-open lookbook hook — the same strolling pet swaps through all five sprite families and matching handheld shells on every beat — then cuts to the full Egg → Elder lifecycle, care actions, Catch the Stars mini-game, night sleep, sunrise, and outro card. The shared **[termrec](https://github.com/KakiGit/termrec)** toolkit rasterizes cells, adds chapter ribbons and the outro card, and the storyboard encodes the GIF. The feature adds no dependencies to the game.
 
 The five companion portraits are captured from the same real app at 100 × 28 cells: each family in its matching shell, with Egg through Elder arranged as a stage board and the speech bubble hidden.
+
+The repository social preview (`assets/social-preview.png`) is a 1280 × 640 poster composed from the game’s real sprites, palette, and typefaces. Its wordmark, pets, and install command all stay inside GitHub’s 40pt safe area.
 
 ```sh
 python3 -m pip install -r tools/record-gif/requirements.txt
@@ -289,9 +291,12 @@ python3 tools/record-gif/build_gif.py --preview  # QA frames only, no encode
 # Companion portraits -> assets/companions/*.png
 cargo run --release --features demo-recorder --bin record-cast -- target/cast-frames
 python3 tools/record-gif/build_cast.py           # writes the five 1000 × 560 stage boards
+
+# Repository social preview -> assets/social-preview.png (1280 × 640)
+python3 tools/social-preview/build_social_preview.py
 ```
 
-`ffmpeg` is needed for encoding. See [`tools/record-gif/README.md`](tools/record-gif/README.md) for details.
+`ffmpeg` is needed for encoding. See [`tools/record-gif/README.md`](tools/record-gif/README.md) and [`tools/social-preview/README.md`](tools/social-preview/README.md) for details.
 
 ### Regenerating sprites from the Blender models
 
